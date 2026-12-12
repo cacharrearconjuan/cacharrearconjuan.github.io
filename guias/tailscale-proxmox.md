@@ -35,16 +35,18 @@ Pulsa **Create CT** (arriba a la derecha) y rellena pestaña a pestaña:
 
 | Pestaña | Qué se pone |
 |---|---|
-| General | **CT ID** libre (aquí `119`), **Hostname** `tailscale`, **Unprivileged container** marcado y la **contraseña** de root |
-| Template | `debian-13-standard` |
-| Disks | 8 GB en el almacenamiento de los contenedores (normalmente `local-lvm` o `local-zfs`) |
-| CPU | 1 núcleo |
-| Memory | 1024 MB de RAM y 512 MB de swap |
-| Network | **IPv4 Static**: `192.168.0.229/24` y **Gateway** `192.168.0.1` |
-| DNS | `192.168.0.1` (o tu AdGuard Home / Pi-hole) |
+| General | **CT ID** `119` (pon uno que no tengas ocupado), **Hostname** `tailscale` (el nombre que quieras), **Unprivileged container** marcado y la **contraseña** de root (la tuya) |
+| Template | `debian-13-standard` (la versión más reciente que te salga) |
+| Disks | **Disk size** 8 GiB, en `local-zfs` (en tu almacenamiento de contenedores: suele ser `local-lvm` o `local-zfs`) |
+| CPU | **Cores** 1 |
+| Memory | **Memory** 1024 MiB y **Swap** 512 MiB |
+| Network | **Bridge** `vmbr0` (el que venga por defecto), **IPv4 Static**, **IPv4/CIDR** `192.168.0.229/24` (una IP libre de tu red) y **Gateway** `192.168.0.1` (la IP de tu router) |
+| DNS | **DNS servers** `192.168.0.1` (la IP de tu router, o la de tu AdGuard Home o Pi-hole) |
 | Confirm | **Deja sin marcar «Start after created»**: antes hay que hacer el paso 3 |
 
 Tailscale gasta poquísimo: con un núcleo, 1 GB de RAM y 8 GB de disco va sobrado. La **IP fija** es para que el servidor esté siempre en la misma dirección.
+
+Ojo en **Disks**: Proxmox puede proponerte otro almacenamiento por defecto (a mí me salía el de las copias de seguridad, que está en red). Cámbialo al de tus contenedores.
 
 ## 3. Darle acceso a /dev/net/tun
 
