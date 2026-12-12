@@ -645,8 +645,9 @@ def leer_videos(api, sitio):
     return videos, todos
 
 
-def enlazar_videos(sitio, proyectos, todos, ruta_enlaces):
-    """Un vídeo cuya descripción enlaza un repo (o su página en la web) es el vídeo de ese proyecto.
+def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
+    """Un vídeo cuya descripción enlaza un repo (o su página en la web) es el vídeo de ese proyecto,
+    y uno que enlaza una guía de la web (/guias/<nombre>/) es el vídeo de esa guía.
 
     El feed de YouTube solo trae los últimos 15 vídeos, así que lo visto se guarda en
     datos/videos-proyectos.json (el workflow lo sube al repositorio) y no se pierde.
@@ -668,6 +669,8 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces):
                 if repo.endswith(".git"):
                     repo = repo[:-4]
                 vistos.add(repo)
+        for m in re.finditer(rf"{dominio}/guias/([A-Za-z0-9._-]+)", texto, re.I):
+            vistos.add("guias/" + m.group(1).rstrip(".").lower())
         for repo in vistos:
             previo = enlaces.get(repo)
             if not previo or previo.get("fecha", "") <= v["fecha"]:
@@ -677,6 +680,10 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces):
         if not p["video"] and e:
             p["video"] = f"https://www.youtube.com/watch?v={e['id']}"
             p["video_titulo"] = e["titulo"]
+    for gu in guias:
+        e = enlaces.get("guias/" + gu["slug"])
+        if not gu["video"] and e:
+            gu["video"] = f"https://www.youtube.com/watch?v={e['id']}"
     if ruta_enlaces and json.dumps(enlaces, sort_keys=True) != antes:
         os.makedirs(os.path.dirname(os.path.abspath(ruta_enlaces)), exist_ok=True)
         with open(ruta_enlaces, "w", encoding="utf-8", newline="\n") as f:
@@ -1265,7 +1272,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
     sitio = dict(sitio, _hay_guias=bool(guias))
     proyectos = preparar_proyectos(api, sitio, carpeta_notas, ahora)
     videos, todos = leer_videos(api, sitio)
-    enlazar_videos(sitio, proyectos, todos, ruta_enlaces)
+    enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias)
     if os.path.exists(salida):
         shutil.rmtree(salida)
     archivos = {

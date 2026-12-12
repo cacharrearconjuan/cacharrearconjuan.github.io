@@ -190,7 +190,10 @@ def prueba_web():
         comprobar("watch?v=vidAAAAAAAA" in lanzv and "vidZZZZZZZZ" not in lanzv, "vídeo: enlazado por la página de la web, gana el más nuevo")
         comprobar("Ver el vídeo" not in leer(salida, "proyectos/mis-payloads-ps5/index.html"), "vídeo: sin enlace no hay botón")
         enl = json.load(open(os.path.join(t, "enlaces.json"), encoding="utf-8"))
-        comprobar(set(enl) == {"ps5-autoupdaterpm", "lanzador-scrcpy"}, f"vídeo: se guarda lo visto ({sorted(enl)})")
+        comprobar(set(enl) == {"ps5-autoupdaterpm", "lanzador-scrcpy", "guias/guia-prueba"}, f"vídeo: se guarda lo visto ({sorted(enl)})")
+        guiav = leer(salida, "guias/guia-prueba/index.html")
+        comprobar('href="https://www.youtube.com/watch?v=vidCCCCCCCC"' in guiav and "Ver el vídeo" in guiav,
+                  "vídeo: enlazado a la guía por el enlace de la web")
 
         # vista previa al compartir
         comprobar('<meta property="og:image" content="https://cacharrearconjuan.github.io/og.png">' in portada
