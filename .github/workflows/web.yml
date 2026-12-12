@@ -67,10 +67,37 @@ jobs:
           path: _datos-pc
           key: datos-pc-${{ hashFiles('web/datos_pc.py', 'pc/reglas.json', 'pc/correcciones.json') }}-${{ steps.hoy.outputs.dia }}
 
+      # Vídeo de cada proyecto y guía: el feed de YouTube solo trae los últimos 15 vídeos, así que lo
+      # que ya se ha visto se guarda en la caché de Actions y no se pierde cuando el vídeo sale del feed.
+      - name: Recuperar los vídeos ya enlazados
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: datos/videos-proyectos.json
+          key: videos-enlazados-${{ github.run_id }}
+          restore-keys: videos-enlazados-
+
+      - name: Huella de los vídeos enlazados
+        id: videos-antes
+        run: echo "huella=$(sha256sum datos/videos-proyectos.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Generar la web
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 web/generar.py --salida _site --pc-datos _datos-pc
+
+      - name: ¿Hay vídeos enlazados nuevos?
+        id: videos-despues
+        run: |
+          if [ "$(sha256sum datos/videos-proyectos.json | cut -d' ' -f1)" != "${{ steps.videos-antes.outputs.huella }}" ]; then
+            echo "cambian=si" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Guardar los vídeos enlazados
+        if: steps.videos-despues.outputs.cambian == 'si'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: datos/videos-proyectos.json
+          key: videos-enlazados-${{ github.run_id }}
 
       - name: ¿Ha cambiado algo?
         id: comparar

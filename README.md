@@ -40,7 +40,7 @@ Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no pub
 - **Descarga:** los archivos de la última release. Si solo hay betas, la beta, marcada. Los borradores no salen nunca. Sin releases, el zip del código.
 - **Novedades:** las notas de la última release.
 - **Descargas:** cuántas veces se han bajado los archivos de sus releases (sin contar los `.txt` de sumas ni las firmas).
-- **Vídeo:** si en la descripción de un vídeo del canal pones el enlace al repositorio (`github.com/cacharrearconjuan/<repo>`) o a su página en la web, sale solo el botón «Ver el vídeo» con su título. Si hay varios, el más nuevo. Lo que se ve se guarda en `datos/videos-proyectos.json` (lo guarda el propio workflow), porque YouTube solo enseña los últimos 15 vídeos. El `video:` de una nota manda sobre esto.
+- **Vídeo:** si en la descripción de un vídeo del canal pones el enlace al repositorio (`github.com/cacharrearconjuan/<repo>`) o a su página en la web, sale solo el botón «Ver el vídeo» con su título. Con las guías pasa lo mismo: basta con enlazar su página (`cacharrearconjuan.github.io/guias/<nombre>/`). Si hay varios, el más nuevo. Los vídeos ocultos o privados no cuentan: sale cuando el vídeo es público. Lo que se ve se guarda en `datos/videos-proyectos.json` y en la caché de Actions, porque YouTube solo enseña los últimos 15 vídeos. El `video:` de una nota o de una guía manda sobre esto.
 - **«Nuevo»:** los 14 primeros días de un repositorio.
 
 Los proyectos salen del más nuevo al más antiguo.
@@ -157,6 +157,6 @@ En `https://cacharrearconjuan.github.io/feed.xml` hay un feed Atom con cada proy
 - Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad).
 - Ver la web en el PC sin GitHub: `python3 web/generar.py --salida _site --datos tests/datos/basico --enlaces _enlaces-prueba.json` y abrir `_site` con `python3 -m http.server -d _site`.
 - `plantilla/` se copia tal cual: estilo, icono, imagen para compartir y fuentes.
-- El workflow necesita permiso de escritura en el repositorio solo para guardar `datos/videos-proyectos.json`.
+- El workflow solo lee el repositorio: los vídeos ya enlazados (`datos/videos-proyectos.json`) se guardan en la caché de Actions.
 - Fuentes: Bricolage Grotesque y Atkinson Hyperlegible Next, con licencia SIL OFL (en `plantilla/fuentes/`). Van dentro de la web: no se cargan de Google ni de ningún otro sitio.
 - Las acciones del workflow van fijadas por commit: checkout v7.0.1, cache/restore y cache/save v5.1.0, upload-pages-artifact v5.0.0 y deploy-pages v5.0.1.
