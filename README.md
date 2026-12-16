@@ -30,7 +30,7 @@ La página no busca por sí misma: con una llave (token) de GitHub que se guarda
 
 Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no publica y la web se queda como estaba.
 
-> GitHub apaga las tareas programadas de un repositorio público cuando pasa **60 días sin actividad** en él. Si ocurre, avisa por correo: entra en **Actions → Web → Enable workflow**. Cualquier cambio en este repositorio (por ejemplo, editar una nota) cuenta como actividad.
+> GitHub apaga las tareas programadas de un repositorio público cuando pasa **60 días sin actividad** en él. Para que no ocurra, el workflow **Mantener activo** pasa una vez al día: vuelve a activar «Web» por si estuviera apagada y, si el último commit tiene 45 días o más, hace un commit vacío, que cuenta como actividad. Si aun así llega el correo de GitHub avisando, entra en **Actions → Web → Enable workflow**.
 
 ## Qué sale en cada proyecto
 
@@ -157,6 +157,7 @@ En `https://cacharrearconjuan.github.io/feed.xml` hay un feed Atom con cada proy
 - Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad).
 - Ver la web en el PC sin GitHub: `python3 web/generar.py --salida _site --datos tests/datos/basico --enlaces _enlaces-prueba.json` y abrir `_site` con `python3 -m http.server -d _site`.
 - `plantilla/` se copia tal cual: estilo, icono, imagen para compartir y fuentes.
-- El workflow solo lee el repositorio: los vídeos ya enlazados (`datos/videos-proyectos.json`) se guardan en la caché de Actions.
+- El workflow «Web» solo lee el repositorio: los vídeos ya enlazados (`datos/videos-proyectos.json`) se guardan en la caché de Actions.
+- «Mantener activo» (`.github/workflows/mantener-activo.yml`) es el único que escribe: un commit vacío como mucho cada 45 días, y solo si nadie ha tocado el repositorio en ese tiempo.
 - Fuentes: Bricolage Grotesque y Atkinson Hyperlegible Next, con licencia SIL OFL (en `plantilla/fuentes/`). Van dentro de la web: no se cargan de Google ni de ningún otro sitio.
 - Las acciones del workflow van fijadas por commit: checkout v7.0.1, cache/restore y cache/save v5.1.0, upload-pages-artifact v5.0.0 y deploy-pages v5.0.1.
