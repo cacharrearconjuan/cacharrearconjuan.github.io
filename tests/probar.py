@@ -260,7 +260,13 @@ def prueba_web():
         comprobar(len(entradas) == 8 and len(set(ids)) == 8, f"feed: 8 entradas únicas ({len(entradas)})")
         comprobar(entradas[0].find("a:title", ns).text == "Lanzador de scrcpy v1.0.0", "feed: lo último primero")
         mapa = ET.fromstring(leer(salida, "sitemap.xml"))
-        comprobar(len(mapa) == 8, "sitemap: 8 páginas")
+        comprobar(len(mapa) == 9, "sitemap: 9 páginas")
+
+        priv = leer(salida, "privacidad/index.html")
+        comprobar("youtube.upload" in priv and "uso limitado" in priv and "myaccount.google.com/permissions" in priv,
+                  "privacidad: permisos de Google, uso limitado y cómo retirarlos")
+        comprobar('href="privacidad/"' in portada and "/privacidad/" in leer(salida, "sitemap.xml"),
+                  "privacidad: enlazada en el pie y en el sitemap")
 
         guia = leer(salida, "guias/guia-prueba/index.html")
         comprobar('href="guias/guia-prueba/"' in portada and 'id="guias"' in portada, "portada: sección de guías")
