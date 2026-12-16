@@ -865,7 +865,8 @@ def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None,
 <footer class="pie">
   <div class="ancho pie-fila">
     <p>Todo el código está en <a href="https://github.com/{esc(sitio['usuario'])}">GitHub</a>.
-    Las novedades llegan también por <a href="{pre}feed.xml">el feed</a>.{aviso_visitas(sitio)}</p>
+    Las novedades llegan también por <a href="{pre}feed.xml">el feed</a>.{aviso_visitas(sitio)}
+    <a href="{pre}privacidad/">Privacidad</a>.</p>
     <p class="pie-canales">{enlaces_canales(sitio, clase="")}</p>
   </div>
   <div class="ancho"><p class="pie-vuelos"><a href="{pre}vuelos/">Vuelos</a></p></div>
@@ -1166,6 +1167,72 @@ def pagina_descargas(sitio, proyectos):
     return pagina(sitio, "Descargas", "La última versión de cada proyecto.", cuerpo, 1, "descargas/", actual="descargas")
 
 
+PRIVACIDAD_FECHA = "2026-12-16"
+
+
+def pagina_privacidad(sitio):
+    """Política de privacidad de la web y de las herramientas propias que usan cuentas de Google
+    (directo-a-shorts sube los Shorts con la API de YouTube y Google pide esta página)."""
+    if str(sitio.get("goatcounter") or "").strip():
+        visitas = ("<p>Cuenta las visitas con GoatCounter, que no usa cookies ni guarda datos que te "
+                   "identifiquen: solo la página vista, el país aproximado y el tipo de navegador.</p>")
+    else:
+        visitas = "<p>No cuenta visitas ni usa herramientas de analítica.</p>"
+    usuario = esc(sitio["usuario"])
+    cuerpo = f"""<article class="ancho proyecto">
+  <h1 class="proyecto-titulo">Política de privacidad</h1>
+  <p class="proyecto-resumen">Qué datos tocan esta web y las herramientas de Cacharrear con Juan.
+  Actualizada el {esc(fecha_texto(PRIVACIDAD_FECHA + "T12:00:00Z"))}.</p>
+  <div class="texto">
+<h2 id="web">Esta web</h2>
+<p>Es una web estática alojada en GitHub Pages. No tiene formularios, no pide registrarse y no usa
+cookies propias.</p>
+{visitas}
+<p>GitHub, como servicio de alojamiento, puede registrar datos técnicos de las visitas (como la
+dirección IP) según su <a href="https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">declaración de privacidad</a>.</p>
+
+<h2 id="directo-a-shorts">directo-a-shorts</h2>
+<p><a href="https://github.com/{usuario}/directo-a-shorts" rel="noopener">directo-a-shorts</a> es una herramienta propia que, al
+acabar cada directo, monta Shorts con los mejores momentos y los sube al canal de YouTube
+<a href="https://www.youtube.com/@DirectoconJuan" rel="noopener">Directo con Juan</a>. Funciona en
+GitHub Actions y solo la usa el dueño de ese canal: no es un servicio abierto a otras personas.</p>
+<p><strong>Permisos de Google que usa:</strong></p>
+<ul>
+<li><code>youtube.upload</code>: subir los Shorts al canal.</li>
+<li><code>youtube.readonly</code>: comprobar que el canal autorizado es Directo con Juan y mirar las
+subidas recientes para no publicar dos veces el mismo Short.</li>
+</ul>
+<p><strong>Qué datos de Google toca:</strong> solo los del propio canal (su identificador, su nombre
+y la lista de sus últimos vídeos subidos). No lee datos de otras cuentas, ni comentarios, ni
+suscriptores, ni el correo.</p>
+<p><strong>Dónde se guardan:</strong> el permiso de acceso (el token de refresco) se guarda como
+secreto cifrado en GitHub y solo lo usa la propia herramienta. Los vídeos se montan en una máquina
+temporal de GitHub que se borra al terminar. No se guarda ningún otro dato de la cuenta de Google.</p>
+<p><strong>Con quién se comparte:</strong> con nadie. Los datos de Google no se venden, no se usan
+para publicidad y no se envían a servicios de inteligencia artificial ni se usan para entrenarlos.
+Para elegir los momentos, a la IA solo se le envía un resumen en texto del directo (los subtítulos
+del juego que salen en pantalla y datos como el volumen), nunca datos de la cuenta.</p>
+<p>El uso de la información recibida de las API de Google cumple la
+<a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Política de datos de usuario de los servicios de API de Google</a>,
+incluidos los requisitos de uso limitado.</p>
+<p>La herramienta usa los servicios de la API de YouTube: al usarla se aplican las
+<a href="https://www.youtube.com/t/terms" rel="noopener">Condiciones del servicio de YouTube</a> y la
+<a href="https://policies.google.com/privacy" rel="noopener">Política de privacidad de Google</a>.</p>
+<p><strong>Cómo retirar el permiso:</strong> en
+<a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a>,
+elige directo-a-shorts y quita el acceso. Desde ese momento deja de poder subir vídeos.</p>
+
+<h2 id="contacto">Contacto</h2>
+<p>Para cualquier duda sobre esta política, escribe por
+<a href="https://t.me/CacharrearconJuan" rel="noopener">Telegram</a> o abre una incidencia en
+<a href="https://github.com/{usuario}/directo-a-shorts/issues" rel="noopener">GitHub</a>.</p>
+  </div>
+</article>"""
+    return pagina(sitio, "Política de privacidad",
+                  "Qué datos tocan la web de Cacharrear con Juan y sus herramientas, como directo-a-shorts.",
+                  cuerpo, 1, "privacidad/")
+
+
 def pagina_404(sitio):
     base = esc(sitio["url"].rstrip("/") + "/")
     cuerpo = f"""<section class="ancho seccion">
@@ -1211,7 +1278,7 @@ def feed(sitio, proyectos, guias=()):
 
 def mapa_sitio(sitio, proyectos, guias=()):
     base = sitio["url"].rstrip("/")
-    urls = ([f"{base}/", f"{base}/pc/", f"{base}/descargas/"]
+    urls = ([f"{base}/", f"{base}/pc/", f"{base}/descargas/", f"{base}/privacidad/"]
             + [f"{base}/proyectos/{p['slug']}/" for p in proyectos] + [f"{base}/guias/{g['slug']}/" for g in guias])
     filas = "".join(f"<url><loc>{esc(u)}</loc></url>" for u in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{filas}</urlset>\n'
@@ -1280,6 +1347,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         "pc/index.html": pagina_pc(sitio),
         "descargas/index.html": pagina_descargas(sitio, proyectos),
         "404.html": pagina_404(sitio),
+        "privacidad/index.html": pagina_privacidad(sitio),
         "feed.xml": feed(sitio, proyectos, guias),
         "sitemap.xml": mapa_sitio(sitio, proyectos, guias),
         "robots.txt": f"User-agent: *\nAllow: /\nDisallow: /vuelos/\nSitemap: {sitio['url'].rstrip('/')}/sitemap.xml\n",
