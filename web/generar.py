@@ -63,6 +63,9 @@ class ErrorWeb(Exception):
 
 # ---------------------------------------------------------------- datos
 
+MAX_BYTES_HTTP = 15 * 1024 * 1024
+
+
 class ApiGitHub:
     """Lee la API de GitHub y páginas públicas."""
 
@@ -73,9 +76,18 @@ class ApiGitHub:
         req = urllib.request.Request(url, headers=cabeceras)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
-                return r.status, r.read()
+                cuerpo = r.read(MAX_BYTES_HTTP + 1)
+                if len(cuerpo) > MAX_BYTES_HTTP:
+                    raise ErrorWeb(f"La respuesta de {url} supera el límite de {MAX_BYTES_HTTP} bytes")
+                return r.status, cuerpo
         except urllib.error.HTTPError as e:
-            return e.code, e.read()
+            try:
+                cuerpo = e.read(MAX_BYTES_HTTP)
+            finally:
+                e.close()
+            return e.code, cuerpo
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise ErrorWeb(f"No se pudo leer {url}: {e}")
 
     def api(self, ruta):
         cab = {"Accept": "application/vnd.github+json",
@@ -92,6 +104,8 @@ class ApiGitHub:
         return json.loads(cuerpo)
 
     def url(self, url):
+        if not url_segura(url):
+            raise ErrorWeb(f"URL no permitida: {url}")
         estado, cuerpo = self._pedir(url, {"User-Agent": "web-generador"})
         if estado != 200:
             raise ErrorWeb(f"{url} respondió {estado}")
@@ -137,6 +151,12 @@ class ApiFalsa:
 
 def esc(t):
     return html.escape("" if t is None else str(t), quote=True)
+
+
+def url_segura(u):
+    """Devuelve la URL si empieza por https:// o http://; en caso contrario, None."""
+    s = str(u or "").strip()
+    return s if s.lower().startswith(("https://", "http://")) else None
 
 
 def fecha_local(iso):
@@ -305,6 +325,7 @@ class Limpiador(HTMLParser):
 
     def _atributos(self, tag, attrs):
         partes = []
+        href_final = ""
         for k, v in attrs:
             k = k.lower()
             if k not in ATRIBUTOS or v is None and k != "open":
@@ -318,6 +339,8 @@ class Limpiador(HTMLParser):
                 v = self.arreglar_url(v, imagen=(k == "src"))
                 if v is None:
                     continue
+                if k == "href":
+                    href_final = v
             if k == "srcset":
                 trozos = []
                 for t in v.split(","):
@@ -336,10 +359,8 @@ class Limpiador(HTMLParser):
             partes.append(f' {k}="{esc(v)}"')
         if tag == "img":
             partes.append(' loading="lazy"')
-        if tag == "a":
-            href = dict(attrs).get("href") or ""
-            if href.startswith(("http://", "https://")):
-                partes.append(' rel="noopener"')
+        if tag == "a" and href_final.startswith(("http://", "https://")):
+            partes.append(' rel="noopener"')
         return "".join(partes)
 
     def handle_starttag(self, tag, attrs):
@@ -494,8 +515,13 @@ def leer_catalogo(api, url):
         return None
     salida = []
     for p in lista:
-        if isinstance(p, dict) and p.get("url"):
+        if isinstance(p, dict):
+            url_p = url_segura(p.get("url"))
+            if not url_p:
+                continue
             x = {k: p.get(k) for k in ("name", "author", "version", "category", "description", "url", "source")}
+            x["url"] = url_p
+            x["source"] = url_segura(p.get("source"))
             x["last_update"] = fecha_segura(p.get("last_update"))
             salida.append(x)
     return {"nombre": datos.get("name") if isinstance(datos, dict) else None, "payloads": salida,
@@ -784,7 +810,8 @@ def pagina_guia(sitio, g):
     if g["pasos"]:
         indice = "<ul class=\"indice\">" + "".join(
             f'<li><a href="#{esc(i)}">{esc(t)}</a></li>' for i, t in g["pasos"]) + "</ul>"
-    video = f'<p class="caja-video"><a href="{esc(g["video"])}" rel="noopener">Ver el vídeo</a></p>' if g["video"] else ""
+    video_url = url_segura(g["video"])
+    video = f'<p class="caja-video"><a href="{esc(video_url)}" rel="noopener">Ver el vídeo</a></p>' if video_url else ""
     fecha = f'<p class="caja-fecha">Actualizada el {esc(fecha_texto(g["fecha"]))}</p>' if g["fecha"] else ""
     sello = ' <span class="sello">Nuevo</span>' if g["nuevo"] else ""
     caja = f"""<aside class="caja chip-caja" aria-label="En esta guía">
@@ -1035,9 +1062,10 @@ def caja_descarga(p):
         if p.get("descargas"):
             filas.append(f'<p class="caja-fecha">{descargas_texto(p["descargas"])} en total</p>')
         filas.append(f'<p class="caja-mas"><a href="{esc(p["url_repo"])}/releases">Versiones anteriores</a></p>')
-    for texto, url in p["extra_descargas"]:
+    extras_validos = [(texto, url_segura(url)) for texto, url in p["extra_descargas"] if url_segura(url)]
+    for texto, url in extras_validos:
         filas.append(f'<div class="pads"><a class="pad" href="{esc(url)}"><span class="pad-nombre">{esc(texto)}</span></a></div>')
-    if not rel and not p["extra_descargas"]:
+    if not rel and not extras_validos:
         if p["catalogo"]:
             filas.append(f'<p class="caja-version">{len(p["catalogo"]["payloads"])} payloads</p>')
             if fechas_catalogo(p["catalogo"]):
@@ -1047,9 +1075,10 @@ def caja_descarga(p):
             filas.append('<p class="caja-fecha">Todavía no tiene versiones publicadas.</p>')
             filas.append(f'<div class="pads"><a class="pad" href="{esc(p["url_repo"])}/archive/refs/heads/{esc(p["rama"])}.zip">'
                          '<span class="pad-nombre">Código (zip)</span></a></div>')
-    if p["video"]:
+    video_url = url_segura(p["video"])
+    if video_url:
         titulo_v = f'<span class="caja-video-titulo">{esc(p["video_titulo"])}</span>' if p.get("video_titulo") else ""
-        filas.append(f'<p class="caja-video"><a href="{esc(p["video"])}" target="_blank" rel="noopener">Ver el vídeo</a>{titulo_v}</p>')
+        filas.append(f'<p class="caja-video"><a href="{esc(video_url)}" target="_blank" rel="noopener">Ver el vídeo</a>{titulo_v}</p>')
     filas.append(f'<p class="caja-mas"><a href="{esc(p["url_repo"])}">Código en GitHub</a></p>')
     return '<aside class="caja chip-caja" id="descarga" aria-label="Descarga">\n<h2 class="caja-titulo">Descarga</h2>\n' + "\n".join(filas) + "\n</aside>"
 
@@ -1068,16 +1097,17 @@ def fechas_catalogo(cat):
 
 def tabla_catalogo(p):
     cat = p["catalogo"]
+    cat_url = url_segura(p["catalogo_url"])
     if cat is None:
-        if p["catalogo_url"]:
+        if cat_url:
             return (f'<section class="catalogo"><h2 id="lista">Lista de payloads</h2>'
-                    f'<p>Ahora mismo no se puede leer la lista. Está en <a href="{esc(p["catalogo_url"])}">{esc(p["catalogo_url"])}</a>.</p></section>')
+                    f'<p>Ahora mismo no se puede leer la lista. Está en <a href="{esc(cat_url)}">{esc(cat_url)}</a>.</p></section>')
         return ""
     grupos = {}
     for x in cat["payloads"]:
         grupos.setdefault(x.get("category") or "Otros", []).append(x)
     partes = []
-    if esc(p["catalogo_url"]) not in p["html_nota"] + p["html_readme"]:
+    if cat_url and esc(cat_url) not in p["html_nota"] + p["html_readme"]:
         partes.append(f"""<p>Es un repositorio para <a href="https://github.com/itsPLK/ps5-payload-manager" rel="noopener">PS5 Payload Manager</a>.
 Lo añades una vez y tienes la lista de abajo para descargar e instalar desde la consola. Se actualiza solo.</p>
 <h2 id="como-anadirlo">Cómo añadirlo</h2>
@@ -1086,7 +1116,7 @@ Lo añades una vez y tienes la lista de abajo para descargar e instalar desde la
 <li>Entra en <strong>Settings</strong> (la rueda dentada) y luego en <strong>Manage Sources</strong>.</li>
 <li>Pulsa <strong>Add Source</strong>, pega esta dirección y pulsa <strong>Add</strong>:</li>
 </ol>
-<pre><code>{esc(p["catalogo_url"])}</code></pre>""")
+<pre><code>{esc(cat_url)}</code></pre>""")
     partes.append('<section class="catalogo"><h2 id="lista">Lista de payloads</h2>')
     if fechas_catalogo(cat):
         partes.append(f'<p class="catalogo-fechas">{esc(fechas_catalogo(cat))}</p>')
@@ -1095,13 +1125,16 @@ Lo añades una vez y tienes la lista de abajo para descargar e instalar desde la
         for x in sorted(grupos[grupo], key=lambda x: (x.get("name") or "").lower()):
             ver = f' <span class="payload-version">{esc(x.get("version"))}</span>' if x.get("version") else ""
             autor = f'<span class="payload-autor">de {esc(x.get("author"))}</span>' if x.get("author") else ""
-            origen = f' <a href="{esc(x["source"])}" rel="noopener">Proyecto original</a>' if x.get("source") else ""
+            origen_url = url_segura(x.get("source"))
+            origen = f' <a href="{esc(origen_url)}" rel="noopener">Proyecto original</a>' if origen_url else ""
             fecha = (f'<p class="payload-fecha">Actualizado el <time datetime="{esc(fecha_corta(x["last_update"]))}">'
                      f'{esc(fecha_texto(x["last_update"]))}</time></p>') if x.get("last_update") else ""
+            dl_url = url_segura(x.get("url"))
+            descarga = f'<a class="pad pad-peque" href="{esc(dl_url)}"><span class="pad-nombre">Descargar .elf</span></a>' if dl_url else ""
             partes.append(
                 f'<li class="payload"><p class="payload-nombre">{esc(x.get("name"))}{ver} {autor}</p>{fecha}'
                 f'<p class="payload-desc">{esc(x.get("description") or "")}</p>'
-                f'<p class="payload-enlaces"><a class="pad pad-peque" href="{esc(x["url"])}"><span class="pad-nombre">Descargar .elf</span></a>{origen}</p></li>')
+                f'<p class="payload-enlaces">{descarga}{origen}</p></li>')
         partes.append("</ul>")
     partes.append("</section>")
     return "".join(partes)
@@ -1137,6 +1170,7 @@ def pagina_descargas(sitio, proyectos):
     for p in proyectos:
         rel = p["release"]
         enlace = f'../proyectos/{esc(p["slug"])}/'
+        extras = [(t, url_segura(u)) for t, u in p["extra_descargas"] if url_segura(u)]
         if rel and rel["archivos"]:
             detalle = f'{esc(rel["tag"])}{" (beta)" if rel["beta"] else ""}, {esc(fecha_texto(rel["fecha"]))}'
             if p.get("descargas"):
@@ -1147,12 +1181,12 @@ def pagina_descargas(sitio, proyectos):
             if fechas_catalogo(p["catalogo"]):
                 detalle += f'. {esc(fechas_catalogo(p["catalogo"]))}'
             pads = f'<a class="pad" href="{enlace}#lista"><span class="pad-nombre">Ver la lista</span></a>'
-        elif p["extra_descargas"]:
+        elif extras:
             detalle = ""
             pads = ""
         else:
             continue
-        pads += "".join(f'<a class="pad" href="{esc(u)}"><span class="pad-nombre">{esc(t)}</span></a>' for t, u in p["extra_descargas"])
+        pads += "".join(f'<a class="pad" href="{esc(u)}"><span class="pad-nombre">{esc(t)}</span></a>' for t, u in extras)
         bloques.append(f"""<li class="descarga">
   <div class="descarga-info"><h2><a href="{enlace}">{esc(p['titulo'])}</a></h2><p>{detalle}</p></div>
   <div class="pads">{pads}</div>

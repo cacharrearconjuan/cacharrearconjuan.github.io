@@ -59,6 +59,8 @@
     return String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
   }
 
+  const safeUrl = (u) => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+
   // como la RAE: 2794 y 12.500 (los de cuatro cifras van sin punto)
   function cifra(n) {
     const t = String(n);
@@ -165,7 +167,8 @@
     const vistas = [];
     for (const k of claves || []) {
       const f = fuente(k);
-      if (f && !vistas.some((v) => v.url === f.url)) vistas.push(f);
+      const u = f && safeUrl(f.url);
+      if (u && !vistas.some((v) => v.url === u)) vistas.push({titulo: f.titulo, url: u});
     }
     if (!vistas.length) return '';
     return `<p class="pc-fuentes">De dónde sale: ${vistas.map((f) =>
@@ -810,9 +813,9 @@
         + (commit ? ` (<a href="https://github.com/buildcores/buildcores-open-db/tree/${commit}" rel="noopener">versión ${commit.slice(0, 7)}</a>).` : '.');
     }
     const caja = document.getElementById('pc-fuentes');
-    const fuentes = Object.keys(R.fuentes || {}).map((k) => R.fuentes[k]);
+    const fuentes = Object.keys(R.fuentes || {}).map((k) => R.fuentes[k]).filter((f) => f && safeUrl(f.url));
     if (caja && fuentes.length) {
-      caja.innerHTML = `<details class="pc-grupo"><summary>Todas las fuentes de las reglas <span class="pc-cuenta">${fuentes.length}</span></summary><ul class="pc-lista-fuentes">${fuentes.map((f) => `<li><a href="${esc(f.url)}" rel="noopener" target="_blank">${esc(f.titulo)}</a></li>`).join('')}</ul></details>`;
+      caja.innerHTML = `<details class="pc-grupo"><summary>Todas las fuentes de las reglas <span class="pc-cuenta">${fuentes.length}</span></summary><ul class="pc-lista-fuentes">${fuentes.map((f) => `<li><a href="${esc(safeUrl(f.url))}" rel="noopener" target="_blank">${esc(f.titulo)}</a></li>`).join('')}</ul></details>`;
     }
   }
 
@@ -823,8 +826,10 @@
   const TABLA_DE = {placa: 'placas', cpu: 'cpu', ram: 'ram', ssd: 'ssd', gpu: 'graficas', psu: 'fuentes', caja: 'cajas', disipador: 'disipadores'};
 
   function enlaceTienda(e) {
-    const etiqueta = e.exacto ? `${e.tienda} <span class="pc-compra-exacto">(ficha exacta)</span>` : esc(e.tienda);
-    return `<a class="pc-compra-enlace" href="${esc(e.url)}" target="_blank" rel="noopener noreferrer nofollow">${etiqueta}<span class="visual-oculto"> (se abre en otra pestaña)</span></a>`;
+    const u = safeUrl(e.url);
+    if (!u) return '';
+    const etiqueta = e.exacto ? `${esc(e.tienda)} <span class="pc-compra-exacto">(ficha exacta)</span>` : esc(e.tienda);
+    return `<a class="pc-compra-enlace" href="${esc(u)}" target="_blank" rel="noopener noreferrer nofollow">${etiqueta}<span class="visual-oculto"> (se abre en otra pestaña)</span></a>`;
   }
 
   function htmlCompra() {
