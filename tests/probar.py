@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 import contextlib
+import urllib.error
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from unittest import mock
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(RAIZ, "web"))
@@ -804,8 +806,114 @@ def prueba_logica_pc():
     comprobar(r.returncode == 0, f"lógica del PC: {resumen} {r.stderr.strip()[:300]}")
 
 
+def prueba_seguridad_generar():
+    print("Seguridad de generar.py")
+    # url_segura
+    comprobar(g.url_segura("https://example.com/a") == "https://example.com/a", "url_segura: https")
+    comprobar(g.url_segura(" http://example.com/b ") == "http://example.com/b", "url_segura: http recortado")
+    comprobar(g.url_segura("HTTPS://example.com/c") == "HTTPS://example.com/c", "url_segura: esquema mayúsculas")
+    for mala in ("javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://example.com", "/relativo", "", None):
+        comprobar(g.url_segura(mala) is None, f"url_segura: rechaza {mala!r}")
+
+    # leer_catalogo: descarta url no segura y anula source no seguro
+    class ApiCat:
+        def url(self, _u):
+            return json.dumps({"name": "Cat", "payloads": [
+                {"name": "Bueno", "url": "https://example.com/a.elf", "source": "https://github.com/u/r"},
+                {"name": "FuenteMala", "url": "http://example.com/b.elf", "source": "javascript:alert(1)"},
+                {"name": "UrlMala", "url": "javascript:alert(1)", "source": "https://github.com/u/r"},
+                {"name": "FileMala", "url": "file:///etc/passwd"},
+            ]}).encode("utf-8")
+
+    cat = g.leer_catalogo(ApiCat(), "https://example.com/payloads.json")
+    comprobar([p["name"] for p in cat["payloads"]] == ["Bueno", "FuenteMala"],
+              f"leer_catalogo: descarta urls no seguras ({[p['name'] for p in cat['payloads']]})")
+    comprobar(cat["payloads"][0]["source"] == "https://github.com/u/r" and cat["payloads"][1]["source"] is None,
+              "leer_catalogo: source inseguro queda en None")
+
+    # tabla_catalogo: catalogo_url no segura
+    p_base = {
+        "slug": "x", "titulo": "X", "resumen": "", "url_repo": "https://github.com/u/x", "rama": "main",
+        "release": None, "extra_descargas": [], "video": None, "catalogo": None,
+        "catalogo_url": "javascript:alert(1)", "html_nota": "", "html_readme": "",
+    }
+    comprobar(g.tabla_catalogo(p_base) == "", "tabla_catalogo: sin catálogo y url insegura no pinta enlace")
+    p_cat = dict(p_base, catalogo={"payloads": [{"name": "Uno", "url": "javascript:x", "source": "data:x"}]})
+    tc = g.tabla_catalogo(p_cat)
+    comprobar("javascript:" not in tc and "data:" not in tc and "Manage Sources" not in tc,
+              "tabla_catalogo: filtra catalogo_url, url y source no seguros")
+
+    # caja_descarga, pagina_descargas y pagina_guia: extra_descargas y video
+    sitio_prueba = {"titulo": "Sitio", "url": "https://example.com", "usuario": "u", "canales": []}
+    p_malos = dict(p_base, extra_descargas=[("Malo", "javascript:alert(1)"), ("Bueno", "https://example.com/ok.zip")],
+                   video="javascript:alert(2)")
+    cd = g.caja_descarga(p_malos)
+    comprobar("javascript:" not in cd and "https://example.com/ok.zip" in cd and "Ver el vídeo" not in cd,
+              "caja_descarga: omite extra_descargas y video no seguros")
+    p_solo_malo = dict(p_base, extra_descargas=[("Malo", "file:///etc/passwd")], video="data:text/html,x")
+    cd2 = g.caja_descarga(p_solo_malo)
+    comprobar("file:" not in cd2 and "Todavía no tiene versiones publicadas" in cd2,
+              "caja_descarga: si todos los extras son inválidos cae al estado sin versiones")
+    pd = g.pagina_descargas(sitio_prueba, [p_solo_malo])
+    comprobar("file:" not in pd and 'class="descarga"' not in pd, "pagina_descargas: omite proyecto con extras no seguros")
+    guia_html = g.pagina_guia(sitio_prueba, {
+        "slug": "g", "titulo": "G", "resumen": "", "fecha": None, "nuevo": False,
+        "video": "javascript:alert(1)", "pasos": [], "html": "<p>Hola</p>",
+    })
+    comprobar("javascript:" not in guia_html and "Ver el vídeo" not in guia_html, "pagina_guia: omite video no seguro")
+
+    # Limpiador._atributos: rel="noopener" en enlaces relativos reescritos a https://github.com/...
+    html_limpio, _, _ = g.render_markdown("[Rel](docs/a.md) [Ancla](#sec)", g.hacer_arreglar_url(U, "repo", "main", ""))
+    comprobar('href="https://github.com/cacharrearconjuan/repo/blob/main/docs/a.md" rel="noopener"' in html_limpio,
+              f"Limpiador: enlace relativo reescrito lleva rel=noopener ({html_limpio})")
+    comprobar('<a href="#sec">Ancla</a>' in html_limpio, f"Limpiador: ancla interna no lleva rel=noopener ({html_limpio})")
+
+    # ApiGitHub._pedir: tope de 15 MiB en respuesta normal y en HTTPError, y errores de red -> ErrorWeb
+    api = g.ApiGitHub()
+    try:
+        api.url("file:///etc/passwd")
+        rechaza_file = False
+    except g.ErrorWeb:
+        rechaza_file = True
+    comprobar(rechaza_file, "ApiGitHub.url: rechaza file://")
+
+    class RespGrande:
+        status = 200
+        def __init__(self, n):
+            self.n = n
+        def read(self, lim=-1):
+            return b"x" * (self.n if lim < 0 else min(self.n, lim))
+        def __enter__(self):
+            return self
+        def __exit__(self, *_a):
+            return False
+
+    with mock.patch("urllib.request.urlopen", return_value=RespGrande(g.MAX_BYTES_HTTP + 10)):
+        try:
+            api._pedir("https://example.com/big", {})
+            corta_200 = False
+        except g.ErrorWeb as e:
+            corta_200 = "límite" in str(e)
+    comprobar(corta_200, "ApiGitHub._pedir: corta respuesta normal > 15 MiB")
+
+    err_http = urllib.error.HTTPError("https://example.com/err", 500, "err", {}, io.BytesIO(b"e" * (g.MAX_BYTES_HTTP + 50)))
+    with mock.patch("urllib.request.urlopen", side_effect=err_http):
+        cod, cuerpo = api._pedir("https://example.com/err", {})
+    comprobar(cod == 500 and len(cuerpo) == g.MAX_BYTES_HTTP, f"ApiGitHub._pedir: HTTPError acotado a 15 MiB ({cod}, {len(cuerpo)})")
+
+    for exc in (urllib.error.URLError("caido"), TimeoutError("timeout"), OSError("red")):
+        with mock.patch("urllib.request.urlopen", side_effect=exc):
+            try:
+                api._pedir("https://example.com/fail", {})
+                ok = False
+            except g.ErrorWeb:
+                ok = True
+        comprobar(ok, f"ApiGitHub._pedir: {type(exc).__name__} -> ErrorWeb")
+
+
 if __name__ == "__main__":
     prueba_utilidades()
+    prueba_seguridad_generar()
     prueba_web()
     prueba_repo_nuevo()
     prueba_guias()

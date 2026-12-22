@@ -51,12 +51,15 @@ function equipajeHtml(v, esIberia) {
   const aviso = !esIberia && e.kg < iberia.kg
     ? `<div class="equipaje-aviso">⚠️ Máximo <strong>${e.kg} kg</strong> por maleta facturada; con Iberia puedes llevar ${iberia.kg} kg. Si tu maleta pesa más, aquí te cobrarán sobrepeso.</div>`
     : "";
-  return `<div class="equipaje">🧳 Facturada: máx. <strong>${e.kg} kg</strong> y ${esc(e.cm)} · Mano: ${esc(e.mano)}${e.nota ? ". " + esc(e.nota) : ""}
-    <a href="${esc(e.url)}" target="_blank" rel="noopener">Normas de ${esc(e.nombre)}</a></div>${aviso}`;
+  const urlSegura = safeUrl(e.url);
+  const enlace = urlSegura ? `\n    <a href="${esc(urlSegura)}" target="_blank" rel="noopener">Normas de ${esc(e.nombre)}</a>` : "";
+  return `<div class="equipaje">🧳 Facturada: máx. <strong>${e.kg} kg</strong> y ${esc(e.cm)} · Mano: ${esc(e.mano)}${e.nota ? ". " + esc(e.nota) : ""}${enlace}</div>${aviso}`;
 }
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => /^https?:\/\//i.test(String(u || "").trim()) ? String(u).trim() : "";
+const ID_BUSQUEDA_RE = /^[0-9]{14}-[a-z0-9]{1,12}$/;
 const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 let moneda = "EUR";
 
@@ -330,6 +333,7 @@ function fallo(e) {
 }
 
 async function leerResultado(id) {
+  if (!ID_BUSQUEDA_RE.test(String(id || ""))) throw new Error("Identificador de búsqueda no válido.");
   const r = await gh(`/contents/resultados/${id}.json?ref=resultados`, { headers: { Accept: "application/vnd.github.raw+json" } });
   if (r.status === 404) return null;
   if (r.status === 403) throw new ErrorPermiso();
@@ -345,7 +349,7 @@ async function buscarEjecucion(id) {
 }
 
 async function seguir(id, inicio, soloLeer) {
-  if (!id) return;
+  if (!id || !ID_BUSQUEDA_RE.test(String(id))) return;
   try {
     if (soloLeer) {
       verProgreso("Cargando la última búsqueda…", 50);
@@ -374,9 +378,10 @@ async function seguir(id, inicio, soloLeer) {
           throw new Error("La búsqueda ha fallado en GitHub. Abre el enlace de abajo para ver el motivo.");
         }
       }
-      if (ejecucion) {
+      const runUrl = ejecucion && safeUrl(ejecucion.html_url);
+      if (runUrl) {
         $("enlace-run").hidden = false;
-        $("enlace-run").innerHTML = `<a href="${esc(ejecucion.html_url)}" target="_blank" rel="noopener">Ver la búsqueda en GitHub</a>`;
+        $("enlace-run").innerHTML = `<a href="${esc(runUrl)}" target="_blank" rel="noopener">Ver la búsqueda en GitHub</a>`;
       }
       $("fase").textContent = `${texto} (${Math.round(t / 1000)} s)`;
       $("barra-relleno").style.width = Math.min(95, 3 + (92 * t) / ESPERADO) + "%";
@@ -701,8 +706,10 @@ function enlacesCoche(desde, hasta, recogida, entrega) {
 
 function enlacesCocheHtml(grupos) {
   return Object.entries(grupos).map(([titulo, enlaces], g) =>
-    `<div class="coche-grupo"><span>${esc(titulo)}:</span><div class="enlaces">${enlaces.map((x, k) =>
-      `<a href="${esc(x.url)}" target="_blank" rel="noopener" class="${g === 0 && k === 0 ? "principal" : ""}" title="${esc(INCLUYE[x.nombre] || "")}">${esc(x.nombre)}${x.aMano ? " (a mano)" : ""}</a>`).join("")}</div></div>`).join("")
+    `<div class="coche-grupo"><span>${esc(titulo)}:</span><div class="enlaces">${enlaces.map((x, k) => {
+      const u = safeUrl(x.url);
+      return u ? `<a href="${esc(u)}" target="_blank" rel="noopener" class="${g === 0 && k === 0 ? "principal" : ""}" title="${esc(INCLUYE[x.nombre] || "")}">${esc(x.nombre)}${x.aMano ? " (a mano)" : ""}</a>` : "";
+    }).join("")}</div></div>`).join("")
     + `<div class="sub">Los enlaces abren la búsqueda ya hecha. «(a mano)»: esa web no lo permite, hay que rellenarla.</div>`;
 }
 
@@ -711,8 +718,11 @@ const INCLUYE_HTML = `<details class="incluye"><summary>¿Qué incluye el precio
   <p class="ayuda">Ninguna dice nada de la responsabilidad civil ampliada (SLI): si la quieres, añádela al reservar o en el mostrador.</p></details>`;
 
 const mapsQ = (q) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
-const oficinasHtml = () => `<div class="sub">Oficinas cerca de Bering Dr: ${OFICINAS_GALLERIA.map((o) =>
-  `<a href="${esc(mapsQ(o.nombre.replace(" · ", " ") + ", " + o.dir))}" target="_blank" rel="noopener">${esc(o.nombre)}</a> (${esc(o.horario)})`).join(" · ")}.</div>`;
+const oficinasHtml = () => `<div class="sub">Oficinas cerca de Bering Dr: ${OFICINAS_GALLERIA.map((o) => {
+  const u = safeUrl(mapsQ(o.nombre.replace(" · ", " ") + ", " + o.dir));
+  const nombre = u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(o.nombre)}</a>` : esc(o.nombre);
+  return `${nombre} (${esc(o.horario)})`;
+}).join(" · ")}.</div>`;
 
 // Una oficina de barrio: si la hora cae fuera de horario, se mueve a la apertura (dejar) o al cierre anterior (recoger).
 function horaOficina(iso, dejar) {
@@ -903,8 +913,14 @@ function opcion(o, i, sentido, oculta) {
   }
   const espera = `<div class="espera">escala<strong>${fmtEspera(o.espera_min)}</strong>${lugar}${noches}</div>`;
   const ruta = sentido === "ida" ? ib + espera + dom : dom + espera + ib;
-  const enlaces = Object.entries(o.enlaces).map(([n, u], k) => `<a href="${esc(u)}" target="_blank" rel="noopener" class="${k === 0 ? "principal" : ""}">${esc(n)}</a>`).join("");
-  const enlacesIb = Object.entries(o.enlaces_iberia || {}).map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("");
+  const enlaces = Object.entries(o.enlaces || {}).map(([n, u], k) => {
+    const s = safeUrl(u);
+    return s ? `<a href="${esc(s)}" target="_blank" rel="noopener" class="${k === 0 ? "principal" : ""}">${esc(n)}</a>` : "";
+  }).join("");
+  const enlacesIb = Object.entries(o.enlaces_iberia || {}).map(([n, u]) => {
+    const s = safeUrl(u);
+    return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">${esc(n)}</a>` : "";
+  }).join("");
   const aviso = o.iberia.aerolineas.some((a) => !/iberia/i.test(a)) ? `<p class="alerta">Ojo: el vuelo transatlántico lo opera ${esc(o.iberia.aerolineas.join(", "))} (código compartido).</p>` : "";
   return `<article class="opcion ${i === 0 ? "mejor" : ""}" data-sentido="${sentido}" ${oculta ? "hidden" : ""}>
     <div class="opcion-cab"><div><strong>${esc(o.ciudad)}</strong>${i === 0 ? '<span class="etiqueta-mejor">MÁS BARATO</span>' : ""}</div>

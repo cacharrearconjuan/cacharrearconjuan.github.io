@@ -17,6 +17,7 @@ concurrency:
 jobs:
   construir:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       publicar: ${{ steps.comparar.outputs.publicar }}
     steps:
@@ -47,6 +48,7 @@ jobs:
         run: |
           anterior=""
           [ -f _datos-pc/meta.json ] && anterior="--anterior _datos-pc"
+          rm -rf /tmp/opendb
           if git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/buildcores/buildcores-open-db /tmp/opendb \
              && git -C /tmp/opendb sparse-checkout set open-db/CPU open-db/Motherboard open-db/RAM open-db/Storage \
                   open-db/GPU open-db/PSU open-db/PCCase open-db/CPUCooler \
@@ -124,6 +126,7 @@ jobs:
     needs: construir
     if: needs.construir.outputs.publicar == 'si'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
