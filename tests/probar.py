@@ -39,7 +39,7 @@ def comprobar(cond, texto):
 
 
 def generar(salida, datos="basico", ahora="2026-10-29", carpeta_datos=None, guias=None, enlaces=None, sitio=None, notas=None,
-            pc_datos=None):
+            pc_datos=None, cache=None, registro=None):
     notas = notas or os.path.join(DATOS, "notas")
     args = ["--salida", salida, "--datos", carpeta_datos or os.path.join(DATOS, datos), "--ahora", ahora,
             "--guias", guias or os.path.join(DATOS, "guias"),
@@ -49,7 +49,9 @@ def generar(salida, datos="basico", ahora="2026-10-29", carpeta_datos=None, guia
     if pc_datos:
         args += ["--pc-datos", pc_datos]
     args += ["--notas", notas]
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+    if cache:
+        args += ["--cache-youtube", cache]
+    with contextlib.redirect_stdout(registro or io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
         codigo = g.main(args)
     return codigo, err.getvalue()
 
@@ -150,15 +152,16 @@ def prueba_web():
         if codigo:
             return
         portada = leer(salida, "index.html")
-        orden = re.findall(r'href="proyectos/([^/]+)/"', portada)
+        orden = re.findall(r'<h3 class="chip-titulo"><a href="proyectos/([^/]+)/"', portada)
         comprobar(orden == ["lanzador-scrcpy", "prueba-nueva", "ps5-autoupdaterpm", "mis-payloads-ps5"],
                   f"portada: proyectos y orden (sale {orden})")
         for fuera in ("un-fork", "archivado", "oculto-por-tema", f"{U}.github.io"):
             comprobar(f"proyectos/{fuera.lower()}/" not in portada and not os.path.exists(os.path.join(salida, "proyectos", fuera.lower())),
                       f"no sale {fuera}")
-        for canal in ("https://www.youtube.com/@CacharrearconJuan", "https://www.youtube.com/@DirectoconJuan", "https://t.me/CacharrearconJuan"):
-            comprobar(canal in portada, f"portada: canal {canal}")
-        sellos = re.findall(r'proyectos/([^/]+)/">\s*<span class="chip-nombre">[^<]*</span>(<span class="sello">Nuevo</span>)?', portada)
+        for canal in ("https://www.youtube.com/@CacharrearconJuan", "https://www.youtube.com/@DirectoconJuan", "https://t.me/CacharrearconJuan",
+                      "https://www.tiktok.com/@cacharrearconjuan", "https://www.twitch.tv/cacharrearconjuan", f"https://github.com/{U}"):
+            comprobar(f'class="rapido" href="{canal}"' in portada and f'class="canal" href="{canal}"' in portada, f"portada: canal {canal}")
+        sellos = re.findall(r'proyectos/([^/]+)/">\s*<span class="chip-nombre">[^<]*</span></a>(<span class="sello">Nuevo</span>)?', portada)
         comprobar(dict(sellos) == {"lanzador-scrcpy": '<span class="sello">Nuevo</span>', "prueba-nueva": '<span class="sello">Nuevo</span>',
                                    "ps5-autoupdaterpm": "", "mis-payloads-ps5": ""}, f"sello Nuevo ({sellos})")
         comprobar("Repositorio de prueba con &lt;html&gt; &amp; enlaces raros" in portada, "portada: descripción escapada")
@@ -168,21 +171,31 @@ def prueba_web():
 
         # últimos vídeos
         vids = re.findall(r'href="https://www\.youtube\.com/watch\?v=([^"]+)" target="_blank" rel="noopener"', portada)
-        comprobar(vids == ["vidCCCCCCCC", "vidBBBBBBBB", "vidAAAAAAAA"], f"vídeos: los 3 últimos, sin Shorts ({vids})")
-        comprobar("shortAAAAAA" not in portada and "Vídeo viejo" not in portada, "vídeos: ni Shorts ni el cuarto")
+        comprobar(vids == ["vidCCCCCCCC", "vidBBBBBBBB", "vidAAAAAAAA", "vidZZZZZZZZ", "directFFFFF"], f"vídeos: largos y luego directos ({vids})")
+        bloque_v = portada.split('id="videos"', 1)[1].split("</section>", 1)[0]
+        comprobar("short" not in bloque_v and "directFFFFF" not in bloque_v, "vídeos: ni Shorts ni directos entre los largos")
         comprobar("Fire TV sin anuncios &amp; sin líos &lt;2026&gt;" in portada, "vídeos: título escapado")
         comprobar(os.path.exists(os.path.join(salida, "videos", "vidCCCCCCCC.jpg")) and
                   not os.path.exists(os.path.join(salida, "videos", "vidAAAAAAAA.jpg")), "vídeos: miniaturas propias")
-        comprobar(portada.count('class="video-sin-imagen"') == 1, "vídeos: hueco si falta la miniatura")
+        comprobar(portada.count('class="video-sin-imagen"') == 4, "vídeos: hueco si falta la miniatura")
         comprobar("i.ytimg.com" not in portada, "vídeos: sin imágenes de YouTube en la página")
-        orden_secciones = [portada.find(f'id="{x}"') for x in ("proyectos", "videos", "canales")]
-        comprobar(orden_secciones == sorted(orden_secciones) and -1 not in orden_secciones, "vídeos: entre proyectos y canales")
+        secciones = re.findall(r'<section class="ancho seccion" id="([^"]+)"', portada)
+        comprobar(secciones == ["videos", "shorts", "descargas", "ofertas", "guias", "directos", "canales"], f"portada: orden de las secciones ({secciones})")
+        comprobar(portada.index('class="placa-titulo"') < portada.index('class="rapidos"') < portada.index('id="videos"'), "portada: título, canales y vídeos")
+        comprobar('<span id="proyectos"></span>' in portada, "portada: los enlaces viejos a #proyectos siguen llegando")
+        menu = re.findall(r">([^<]+)</a>", portada.split("<nav", 1)[1].split("</nav>", 1)[0])
+        comprobar(menu == ["Vídeos", "Shorts", "Descargas", "Ofertas", "Guías", "Canales"], f"menú: {menu}")
+        comprobar(portada.count("<img ") == portada.count('decoding="async"') == portada.count('loading="lazy"') > 0
+                  and not re.search(r"<img (?![^>]*width=)", portada), "miniaturas: con medidas y sin frenar la carga")
         comprobar("28 de octubre de 2026" in portada, "vídeos: fecha")
 
         # número de descargas (sin contar SHA256SUMS.txt)
         comprobar('<span class="chip-descargas">7 descargas</span>' in portada, "descargas: lanzador sin contar las sumas")
         comprobar('<span class="chip-descargas">42 descargas</span>' in portada, "descargas: PS5")
         comprobar("chip-descargas" not in portada.split('proyectos/prueba-nueva/', 1)[1].split("</li>", 1)[0], "descargas: con 0 no sale")
+        chip_lanz = portada.split('proyectos/lanzador-scrcpy/', 1)[1].split("</li>", 1)[0]
+        comprobar(f'class="pad" href="https://github.com/{U}/lanzador-scrcpy/releases/download/v1.0.0/Lanzador-scrcpy.bat"' in chip_lanz
+                  and "SHA256SUMS" not in chip_lanz, "descargas: botón directo al programa en la portada")
 
         # vídeo enlazado a su proyecto
         ps5v = leer(salida, "proyectos/ps5-autoupdaterpm/index.html")
@@ -220,8 +233,8 @@ def prueba_web():
         contenido = prueba.split('<div class="texto">', 1)[1].split("</article>", 1)[0]
         for malo in ("<script", "onerror", "javascript:", "alert("):
             comprobar(malo not in contenido, f"prueba: sin {malo}")
-        comprobar(prueba.count("<script") == 1 and "copiar-boton" in prueba, "prueba: solo el script de Copiar")
-        comprobar("<script" not in leer(salida, "descargas/index.html"), "descargas: sin script (no hay código)")
+        comprobar(re.findall(r'<script src="([^"?]+)', prueba) == ["../../ui.js"], "prueba: solo el script de Copiar")
+        comprobar("<script src" not in leer(salida, "descargas/index.html"), "descargas: sin script (no hay código)")
         comprobar('<span class="sello">Beta</span>' in prueba, "prueba: beta marcada")
         comprobar(re.search(r"<details open>\s*<summary>Más</summary>", prueba) is not None, "prueba: details abierto")
         comprobar(f"https://raw.githubusercontent.com/{U}/prueba-nueva/main/docs/img/captura.png" in prueba, "prueba: imagen relativa")
@@ -245,6 +258,8 @@ def prueba_web():
         portada2 = leer(salida, "index.html")
         chip_pay = portada2.split('proyectos/mis-payloads-ps5/', 1)[1].split("</li>", 1)[0]
         comprobar("17 payloads" in chip_pay and "Actualizados el 29 de octubre de 2026" in chip_pay, "payloads: la fecha en su chip de la portada")
+        comprobar('data-copiar="https://cacharrearconjuan.github.io/mis-payloads-ps5/payloads.json" hidden' in chip_pay
+                  and 'href="proyectos/mis-payloads-ps5/#lista"' in chip_pay, "payloads: lista y copiar la dirección desde la portada")
 
         desc = leer(salida, "descargas/index.html")
         comprobar(desc.count('class="descarga"') == 4, "descargas: 4 proyectos")
@@ -277,7 +292,7 @@ def prueba_web():
                   "guía: índice de pasos")
         comprobar(re.search(r"(href|src)=\"\s*javascript:", guia, re.I) is None, "guía: ningún enlace javascript:")
         comprobar('href="../../descargas/"' in guia, "guía: enlace relativo intacto")
-        comprobar("&lt;dos&gt;" in guia and "copiar-boton" in guia, "guía: código escapado y botón Copiar")
+        comprobar("&lt;dos&gt;" in guia and '<script src="../../ui.js?v=' in guia, "guía: código escapado y botón Copiar")
         comprobar('>Guías</a>' in portada.split("</header>", 1)[0], "menú: Guías")
         comprobar("2 apartados" in portada, "portada: número de apartados")
 
@@ -311,6 +326,7 @@ def prueba_web():
             for e in r.enlaces:
                 if re.match(r"^[a-z]+:", e) or e.startswith("#"):
                     continue
+                e = e.split("?")[0]
                 destino = os.path.normpath(os.path.join(base, e.split("#")[0]))
                 if e.split("#")[0].endswith("/") or e.split("#")[0] == "":
                     destino = os.path.join(destino, "index.html")
@@ -347,7 +363,9 @@ def prueba_repo_nuevo():
         codigo, _ = generar(salida, carpeta_datos=os.path.join(t, "d"))
         comprobar(codigo == 0, "genera con un repo vacío")
         portada = leer(salida, "index.html")
-        comprobar(re.findall(r'href="proyectos/([^/]+)/"', portada)[0] == "recien-creado", "el repo nuevo sale el primero")
+        comprobar(re.findall(r'<li class="detras-fila">\s*<h3 class="detras-nombre"><a href="proyectos/([^/]+)/"', portada) == ["recien-creado"],
+                  "el repo nuevo, sin versiones, sale en Detrás del canal")
+        comprobar(portada.index('id="directos"') < portada.index('id="detras"') < portada.index('id="canales"'), "Detrás del canal: entre los directos y los canales")
         p = leer(salida, "proyectos/recien-creado/index.html")
         comprobar(f"https://github.com/{U}/Recien-Creado/archive/refs/heads/master.zip" in p, "repo vacío: zip del código")
         comprobar("aún no tiene explicación" in p, "repo vacío: aviso sin README")
@@ -427,8 +445,231 @@ def prueba_videos_caidos():
         salida = os.path.join(t, "web")
         codigo, err = generar(salida, carpeta_datos=d)
         portada = leer(salida, "index.html")
-        comprobar(codigo == 0 and 'id="videos"' not in portada, "sin YouTube: la web sale sin vídeos")
+        comprobar(codigo == 0 and 'id="videos"' not in portada and 'id="shorts"' not in portada and "#shorts" not in portada,
+                  "sin YouTube ni copia guardada: la web sale sin vídeos ni enlaces a ellos")
+        comprobar("Canal de directos en YouTube" in portada and "En directo en Twitch" in portada, "sin YouTube: quedan los enlaces a los directos")
         comprobar("Aviso" in err, "sin YouTube: avisa")
+
+
+YT = "https://www.youtube.com/feeds/videos.xml"
+CANAL_A, CANAL_B = "6efY3r4Oiy0ns4ZEAVw4_A", "K4h49E7Bol5DD-szyOgFgQ"
+
+
+def feed_yt(*videos):
+    """Un feed como los de YouTube, con lo que cambia a cada rato (visitas y fecha de actualización)."""
+    x = ('<?xml version="1.0"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" '
+         'xmlns="http://www.w3.org/2005/Atom">')
+    for vid, fecha, short, visitas in videos:
+        x += (f'<entry><yt:videoId>{vid}</yt:videoId><title>Título {vid}</title>'
+              f'<link rel="alternate" href="https://www.youtube.com/{"shorts/" if short else "watch?v="}{vid}"/>'
+              f'<published>{fecha}T17:00:00+00:00</published><updated>2026-12-01T00:00:{visitas % 60:02d}+00:00</updated>'
+              f'<media:group><media:title>Título {vid}</media:title><media:community><media:statistics views="{visitas}"/>'
+              f'</media:community></media:group></entry>')
+    return x + "</feed>"
+
+
+def prueba_youtube():
+    print("YouTube: dos canales, Shorts, directos y copia guardada")
+    with open(os.path.join(DATOS, "basico", "urls.json"), encoding="utf-8") as f:
+        base = {k: v for k, v in json.load(f).items() if "youtube.com" not in k and "ytimg.com" not in k}
+
+    def lista(prefijo, canal):
+        return f"{YT}?playlist_id={prefijo}{canal}"
+
+    def feeds(visitas=10):
+        return {lista("UULF", CANAL_A): feed_yt(("largoAAAAA1", "2026-10-20", 0, visitas)),
+                lista("UUSH", CANAL_A): feed_yt(("shortAAAAA1", "2026-10-22", 1, visitas), ("shortAAAAA2", "2026-10-18", 0, visitas)),
+                lista("UULV", CANAL_A): {"__estado": 404}, lista("UULF", CANAL_B): {"__estado": 404},
+                lista("UUSH", CANAL_B): feed_yt(("shortBBBBB1", "2026-10-21", 1, visitas)),
+                lista("UULV", CANAL_B): feed_yt(("directBBBB1", "2026-10-19", 0, visitas))}
+
+    with tempfile.TemporaryDirectory() as t:
+        cache, salida = os.path.join(t, "yt", "listas.json"), os.path.join(t, "web")
+        d = os.path.join(t, "d")
+        shutil.copytree(os.path.join(DATOS, "basico"), d)
+
+        def pasada(urls, **k):
+            with open(os.path.join(d, "urls.json"), "w", encoding="utf-8") as f:
+                json.dump(dict(base, **urls), f)
+            registro = io.StringIO()
+            codigo, err = generar(salida, carpeta_datos=d, registro=registro, **dict({"cache": cache}, **k))
+            comprobar(codigo == 0, f"YouTube: genera ({err.strip()[:150]})")
+            return leer(salida, "index.html"), registro.getvalue(), err
+
+        portada, reg, _ = pasada(feeds())
+        shorts = re.findall(r'<li class="short" data-canal="([^"]+)">\s*<a href="([^"]+)"', portada)
+        yt = "https://www.youtube.com/shorts/"
+        comprobar(shorts == [("Cacharrear con Juan", yt + "shortAAAAA1"), ("Directo con Juan", yt + "shortBBBBB1"), ("Cacharrear con Juan", yt + "shortAAAAA2")],
+                  f"Shorts: los de los dos canales, del más nuevo al más viejo ({shorts})")
+        comprobar("short" not in portada.split('id="videos"', 1)[1].split("</section>", 1)[0] and "directBBBB1" in portada.split('id="directos"', 1)[1],
+                  "canal sin vídeos largos: sus directos salen en su sección")
+        comprobar(portada.count('class="filtro-boton"') == 3 and 'data-filtro="shorts-lista"' in portada, "Shorts: filtro por canal")
+        lineas = [x for x in reg.splitlines() if x.startswith("YouTube | ")]
+        comprobar(len(lineas) == 6 and "YouTube | Cacharrear con Juan | shorts | UUSH" + CANAL_A + " | HTTP 200 | 2 entradas" in lineas
+                  and "YouTube | Directo con Juan | largos | UULF" + CANAL_B + " | HTTP 404 | 0 entradas" in lineas,
+                  f"registro: código y entradas de los 6 feeds ({lineas})")
+        guardado = json.load(open(cache, encoding="utf-8"))["listas"]
+        comprobar(sorted(guardado) == sorted(["UULF" + CANAL_A, "UUSH" + CANAL_A, "UUSH" + CANAL_B, "UULV" + CANAL_B]), f"copia: las 4 listas que salen ({sorted(guardado)})")
+        comprobar(all(set(v) == {"id", "titulo", "enlace", "publicado", "canal", "tipo"} for vs in guardado.values() for v in vs), "copia: solo datos que no cambian")
+        huella, copia = leer(salida, "huella.txt"), leer(t, "yt/listas.json")
+        pasada(feeds(visitas=99999))
+        comprobar(leer(salida, "huella.txt") == huella and leer(t, "yt/listas.json") == copia, "más visitas: ni la web ni la copia cambian")
+
+        # todo caído: sale con la última copia buena, igual que antes
+        portada2, reg, err = pasada({})
+        comprobar(leer(salida, "huella.txt") == huella and portada2 == portada, "YouTube caído: la misma web, desde la copia")
+        comprobar(leer(t, "yt/listas.json") == copia, "YouTube caído: la copia no se pierde")
+        comprobar("sin respuesta" in reg and "copia guardada | 2 entradas" in reg and "Aviso" in err, "YouTube caído: queda en el registro")
+        portada3, _, _ = pasada({k: "<html>no es un feed" for k in feeds()})
+        comprobar(portada3 == portada, "YouTube contesta algo raro: también vale la copia")
+        portada4, _, _ = pasada({k: feed_yt() for k in feeds()})
+        comprobar(portada4 == portada, "YouTube contesta vacío: también vale la copia")
+
+        # una lista caída: se separa del feed del canal
+        urls = feeds()
+        urls[lista("UUSH", CANAL_A)] = {"__estado": 500}
+        urls[f"{YT}?channel_id=UC{CANAL_A}"] = feed_yt(("mezclaLARGO", "2026-10-28", 0, 1), ("mezclaSHORT", "2026-10-27", 1, 1))
+        urls[lista("UULV", CANAL_B)] = {"__estado": 404}
+        urls[f"{YT}?channel_id=UC{CANAL_B}"] = feed_yt(("mezclaDIREC", "2026-10-28", 0, 1), ("mezclaSHOR2", "2026-10-27", 1, 1))
+        portada, reg, _ = pasada(urls)
+        comprobar(yt + "mezclaSHORT" in portada and "mezclaLARGO" not in portada, "lista de Shorts caída: salen del feed del canal, sin los largos")
+        comprobar("watch?v=mezclaDIREC" in portada and "mezclaSHOR2" not in portada, "lista de directos caída: salen del feed del canal, sin los Shorts")
+        comprobar("(1 de shorts)" in reg and "HTTP 500" in reg, "lista caída: queda en el registro")
+
+        # copia rota o manipulada
+        with open(cache, "w", encoding="utf-8") as f:
+            f.write("{roto")
+        _, _, err = pasada({})
+        comprobar("no se entiende la copia" in err, "copia rota: avisa y sigue")
+        with open(cache, "w", encoding="utf-8") as f:
+            json.dump({"listas": {"UUSH" + CANAL_A: [
+                {"id": "copiaBUENA1", "titulo": "<b>x</b>", "enlace": "javascript:alert(1)", "publicado": "2026-10-01T00:00:00+00:00", "canal": "Cacharrear con Juan", "tipo": "shorts"},
+                {"id": "../mala", "titulo": "x", "enlace": "x", "publicado": "2026-10-01T00:00:00+00:00", "canal": "x", "tipo": "shorts"}]}}, f)
+        portada, _, _ = pasada({})
+        comprobar(yt + "copiaBUENA1" in portada and "javascript:" not in portada and "../mala" not in portada and "<b>x" not in portada, "copia: se comprueba al leerla")
+
+        # el formato antiguo de sitio.json, con un solo canal
+        with open(os.path.join(RAIZ, "sitio.json"), encoding="utf-8") as f:
+            viejo = json.load(f)
+        viejo["youtube"] = {"canal_id": "UC" + CANAL_A, "url": "https://www.youtube.com/@CacharrearconJuan", "cuantos": 1}
+        with open(os.path.join(t, "sitio.json"), "w", encoding="utf-8") as f:
+            json.dump(viejo, f)
+        portada, _, _ = pasada(feeds(), sitio=os.path.join(t, "sitio.json"))
+        comprobar("largoAAAAA1" in portada and 'id="shorts"' not in portada and 'id="directos"' not in portada, "formato antiguo de un canal: sigue valiendo")
+
+    class Mini:
+        def __init__(self, *hay):
+            self.hay = hay
+
+        def url(self, u):
+            if not any(h in u for h in self.hay):
+                raise g.ErrorWeb("no")
+            return u.encode()
+    comprobar(b"hqdefault" in g.leer_miniatura(Mini("hqdefault", "mqdefault"), {"id": "x", "tipo": "shorts"}), "miniatura: la grande para los Shorts")
+    with contextlib.redirect_stderr(io.StringIO()):
+        comprobar(b"mqdefault" in g.leer_miniatura(Mini("mqdefault"), {"id": "x", "tipo": "shorts"}), "miniatura: si no hay grande, la normal")
+        comprobar(g.leer_miniatura(Mini(), {"id": "x", "tipo": "largos"}) is None, "miniatura: si no hay, hueco")
+
+
+def prueba_secciones():
+    print("Descargas y Detrás del canal")
+    comprobar(g.seccion_proyecto({}, True) == "descargas" and g.seccion_proyecto({}, False) == "detras", "sección: automática")
+    comprobar(g.seccion_proyecto({"seccion": "Detrás"}, True) == "detras" and g.seccion_proyecto({"seccion": "descargas"}, False) == "descargas", "sección: manda la nota")
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        comprobar(g.seccion_proyecto({"seccion": "otra"}, True, "x") == "descargas" and "otra" in err.getvalue(), "sección: si no existe, avisa y va sola")
+    notas = os.path.join(RAIZ, "notas")
+    orden = {}
+    for f in os.listdir(notas):
+        datos, _ = g.leer_nota(notas, f[:-3])
+        orden[f[:-3]] = (datos.get("seccion"), int(datos.get("orden", 1000)))
+    de = lambda s: [n for n, (x, _) in sorted(orden.items(), key=lambda p: p[1][1]) if x == s]  # noqa: E731
+    comprobar(de("descargas") == ["PS5-AutoupdaterPM", "mis-payloads-ps5", "lanzador-scrcpy"], f"notas: descargas en su orden ({de('descargas')})")
+    comprobar(sorted(de("detras")) == ["Ofertas", "cacharrear-idiomas", "directo-a-shorts", "radar-scene"], f"notas: los cuatro bots, detrás ({de('detras')})")
+
+
+def prueba_seguridad_paginas():
+    print("Política de seguridad, buscadores e iconos")
+    with tempfile.TemporaryDirectory() as t:
+        salida = os.path.join(t, "web")
+        generar(salida)
+        csp = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; "
+               "object-src 'none'; base-uri 'self'; form-action 'none'")
+        rutas = [r for r in paginas_html(salida) if not r.startswith("vuelos" + os.sep)]
+        for ruta in ("index.html", "404.html", "pc/index.html", "descargas/index.html", "privacidad/index.html", "vuelos/index.html",
+                     "guias/guia-prueba/index.html", "proyectos/lanzador-scrcpy/index.html", "feed.xml", "sitemap.xml", "robots.txt", "huella.txt",
+                     "manifest.webmanifest", "apple-touch-icon.png", "icono.svg", "og.png", "og-pc.png", "og-guias.png", "ui.js", "ofertas.js", ".nojekyll"):
+            comprobar(os.path.exists(os.path.join(salida, ruta)), f"sale {ruta}")
+        for ruta in rutas:
+            x = leer(salida, ruta)
+            cabeza = x.split("</head>", 1)[0]
+            comprobar(f'<meta http-equiv="Content-Security-Policy" content="{csp}">' in cabeza, f"{ruta}: política de seguridad")
+            comprobar(cabeza.index("Content-Security-Policy") < cabeza.index("<link"), f"{ruta}: la política va antes que lo que carga")
+            dentro = [a for a, c in re.findall(r"<script([^>]*)>(.*?)</script>", x, re.S) if c.strip() and "application/ld+json" not in a]
+            comprobar(not dentro, f"{ruta}: ningún script dentro de la página")
+            comprobar(not re.search(r"<style|\sstyle=|\son[a-z]+=\"|<iframe", x), f"{ruta}: ni estilos, ni eventos, ni marcos dentro")
+            comprobar(all(not s.startswith(("http:", "//")) and (not s.startswith("https:") or ruta == "404.html" and s.startswith("https://cacharrearconjuan.github.io/"))
+                          for s in re.findall(r'<script src="([^"]+)"', x)), f"{ruta}: ningún script de fuera")
+            for ld in re.findall(r'<script type="application/ld\+json">(.*?)</script>', x, re.S):
+                try:
+                    comprobar(json.loads(ld)["@context"] == "https://schema.org", f"{ruta}: datos para buscadores")
+                except ValueError:
+                    comprobar(False, f"{ruta}: JSON-LD roto")
+            comprobar(cabeza.count('rel="preload"') == 2 and "bricolage.woff2" in cabeza and "atkinson.woff2" in cabeza, f"{ruta}: precarga dos fuentes")
+            comprobar("ofertas.js" not in x or ruta == "index.html", f"{ruta}: ofertas.js solo en la portada")
+
+        def tipos(ruta):
+            return [json.loads(x)["@type"] for x in re.findall(r'<script type="application/ld\+json">(.*?)</script>', leer(salida, ruta), re.S)]
+        comprobar(tipos("index.html") == ["WebSite"], "buscadores: WebSite en la portada")
+        comprobar(tipos("proyectos/lanzador-scrcpy/index.html") == ["BreadcrumbList", "SoftwareApplication"], "buscadores: programa con descarga")
+        comprobar(tipos("proyectos/mis-payloads-ps5/index.html") == ["BreadcrumbList"], "buscadores: sin versiones no es un programa")
+        guia, pc = leer(salida, "guias/guia-prueba/index.html"), leer(salida, "pc/index.html")
+        comprobar('property="og:type" content="article"' in guia and "/og-guias.png" in guia, "guía: artículo, con su imagen")
+        comprobar('property="og:type" content="website"' in pc and "/og-pc.png" in pc, "pc: con su imagen")
+        comprobar("\\u003c/script" in g.json_ld({"x": "</script><script>alert(1)"}) and g.json_ld({"x": "</script>"}).count("</script>") == 1, "buscadores: nada puede cerrar la etiqueta")
+        mapa = leer(salida, "sitemap.xml")
+        comprobar("/proyectos/lanzador-scrcpy/</loc><lastmod>2026-10-29</lastmod>" in mapa and re.search(r"/guias/guia-prueba/</loc><lastmod>\d{4}-\d\d-\d\d<", mapa), "sitemap: fecha de proyectos y guías")
+        manifiesto = json.loads(leer(salida, "manifest.webmanifest"))
+        comprobar(all(os.path.exists(os.path.join(salida, i["src"])) for i in manifiesto["icons"]), "manifiesto: sus iconos")
+        fuentes = sorted(f for f in os.listdir(os.path.join(salida, "fuentes")))
+        comprobar(fuentes == ["OFL-Atkinson-Hyperlegible-Next.txt", "OFL-Bricolage-Grotesque.txt", "atkinson-italic.woff2", "atkinson.woff2", "bricolage.woff2"], f"fuentes: solo WOFF2 y sus licencias ({fuentes})")
+        for f in fuentes[2:]:
+            with open(os.path.join(salida, "fuentes", f), "rb") as fh:
+                comprobar(fh.read(4) == b"wOF2", f"{f}: es WOFF2")
+        portada = leer(salida, "index.html")
+        ofertas = portada.split('id="ofertas"', 1)[1].split("</section>", 1)[0]
+        comprobar("En calidad de Afiliado de Amazon, obtengo ingresos por las compras adscritas que cumplen los requisitos aplicables." in ofertas, "ofertas: aviso de afiliado")
+        comprobar('data-ofertas="/Ofertas/ofertas.json"' in ofertas and "Ver todas las ofertas" in ofertas, "ofertas: de dónde salen y botón")
+    con = g.politica_csp({"goatcounter": "mi-contador"})
+    comprobar("script-src 'self' https://gc.zgo.at;" in con and "connect-src 'self' https://mi-contador.goatcounter.com;" in con, "política: deja pasar el contador si se activa")
+
+
+def prueba_workflow():
+    print("Workflow")
+    carpeta = os.path.join(RAIZ, ".github", "workflows")
+    comprobar(sorted(os.listdir(carpeta)) == ["web.yml"], "workflows: solo web.yml")
+    with open(os.path.join(carpeta, "web.yml"), encoding="utf-8") as f:
+        y = f.read()
+    comprobar(y.count("actions/checkout@") == y.count("persist-credentials: false") == 1, "workflow: checkout sin credenciales guardadas")
+    comprobar("key: youtube-rss-${{ github.run_id }}" in y and "restore-keys: youtube-rss-" in y and "--cache-youtube _youtube/listas.json" in y, "workflow: copia rodante de YouTube")
+    comprobar(all(re.match(r"^[0-9a-f]{40}$", x) for x in re.findall(r"uses: [^@\s]+@(\S+)", y)), "workflow: acciones fijadas por commit")
+    comprobar("contents: write" not in y and "actions: write" not in y, "workflow: sin permisos de escritura en el repositorio")
+
+
+def prueba_ofertas():
+    print("Ofertas (Node)")
+    node = shutil.which("node")
+    if not node:
+        print("  (sin Node: no se prueban las ofertas)")
+        return
+    for f in ("ui.js", "ofertas.js"):
+        r = subprocess.run([node, "--check", os.path.join(RAIZ, "plantilla", f)], capture_output=True, text=True, timeout=60)
+        comprobar(r.returncode == 0, f"{f}: se entiende ({r.stderr.strip()[:200]})")
+    with open(os.path.join(RAIZ, "plantilla", "ofertas.js"), encoding="utf-8") as f:
+        codigo = f.read()
+    comprobar(not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(", codigo), "ofertas.js: nada de HTML escrito a mano")
+    r = subprocess.run([node, os.path.join(RAIZ, "tests", "probar_ofertas.js")], capture_output=True, text=True, timeout=60)
+    print("  " + (r.stdout.strip().splitlines() or ["sin salida"])[-1])
+    comprobar(r.returncode == 0, f"ofertas: {r.stdout.strip()[-600:]} {r.stderr.strip()[:300]}")
 
 
 def prueba_error():
@@ -482,7 +723,14 @@ def prueba_pc_web():
                 bien = False
             comprobar(bien, f"pc: datos {f}")
         comprobar("https://cacharrearconjuan.github.io/pc/" in leer(salida, "sitemap.xml"), "sitemap: /pc/")
-        comprobar("<script" not in leer(salida, "descargas/index.html"), "descargas: sigue sin scripts")
+        comprobar("<script src" not in leer(salida, "descargas/index.html"), "descargas: sigue sin scripts")
+        # los datos son CC BY-NC-SA: en /pc/ no puede haber nada comercial
+        codigo_pc = "".join(leer(salida, f"pc/{f}") for f in ("app.js", "logica.js"))
+        for prohibido in ("ofertas", "afiliado", "sponsored", "tag="):
+            comprobar(prohibido not in pc.lower(), f"pc: la página, sin «{prohibido}»")
+        for prohibido in ("ofertas.js", "/ofertas/", "sponsored", "tag=", "cacharrear0b"):
+            comprobar(prohibido not in codigo_pc.lower(), f"pc: su código, sin «{prohibido}»")
+        comprobar(re.findall(r'<script src="([^"]+)"', pc) == ["logica.js", "app.js"], "pc: solo sus dos scripts")
         # sin las piezas, error claro y no se borra la web anterior
         huella = leer(salida, "huella.txt")
         codigo, err = generar(salida, pc_datos=os.path.join(t, "no-existe"))
@@ -919,6 +1167,11 @@ if __name__ == "__main__":
     prueba_guias()
     prueba_enlaces_guardados()
     prueba_videos_caidos()
+    prueba_youtube()
+    prueba_secciones()
+    prueba_seguridad_paginas()
+    prueba_workflow()
+    prueba_ofertas()
     prueba_error()
     prueba_pc_web()
     prueba_datos_pc()
