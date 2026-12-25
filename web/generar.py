@@ -18,6 +18,7 @@ que va incluido en web/vendor (markdown-it-py, licencia MIT).
 import argparse
 import base64
 import datetime as dt
+import functools
 import hashlib
 import html
 import json
@@ -103,10 +104,14 @@ class ApiGitHub:
             raise ErrorWeb(f"La API de GitHub respondió {estado} en {ruta}: {msg}")
         return json.loads(cuerpo)
 
-    def url(self, url):
+    def estado(self, url):
+        """(código HTTP, cuerpo) sin dar error por el código."""
         if not url_segura(url):
             raise ErrorWeb(f"URL no permitida: {url}")
-        estado, cuerpo = self._pedir(url, {"User-Agent": "web-generador"})
+        return self._pedir(url, {"User-Agent": "web-generador"})
+
+    def url(self, url):
+        estado, cuerpo = self.estado(url)
         if estado != 200:
             raise ErrorWeb(f"{url} respondió {estado}")
         return cuerpo
@@ -136,15 +141,21 @@ class ApiFalsa:
             raise ErrorWeb(f"La API de GitHub respondió {r['__estado']} en {ruta}")
         return r
 
-    def url(self, url):
+    def estado(self, url):
         if url not in self.urls:
             raise ErrorWeb(f"{url} no responde")
         v = self.urls[url]
         if isinstance(v, str) and v.startswith("base64:"):
-            return base64.b64decode(v[7:])
+            return 200, base64.b64decode(v[7:])
         if isinstance(v, dict) and "__estado" in v:
-            raise ErrorWeb(f"{url} respondió {v['__estado']}")
-        return v if isinstance(v, bytes) else (v if isinstance(v, str) else json.dumps(v)).encode("utf-8")
+            return v["__estado"], b""
+        return 200, v if isinstance(v, bytes) else (v if isinstance(v, str) else json.dumps(v)).encode("utf-8")
+
+    def url(self, url):
+        estado, cuerpo = self.estado(url)
+        if estado != 200:
+            raise ErrorWeb(f"{url} respondió {estado}")
+        return cuerpo
 
 
 # ---------------------------------------------------------------- utilidades
@@ -541,6 +552,18 @@ def ultimo_analisis(api, usuario, nombre):
     return fecha_segura(runs[0].get("updated_at")) if runs else None
 
 
+def seccion_proyecto(nota, tiene_descarga, nombre=""):
+    """Dónde va en la portada: lo que diga «seccion:» en su nota; si no, con versión o catálogo va a
+    Descargas, y el resto, a Detrás del canal."""
+    pedida = str(nota.get("seccion") or "").strip().lower().replace("á", "a")
+    if pedida in ("descargas", "detras"):
+        return pedida
+    if pedida:
+        print(f"Aviso: la nota de {nombre} pide la sección «{nota['seccion']}», que no existe (vale descargas o detras)",
+              file=sys.stderr)
+    return "descargas" if tiene_descarga else "detras"
+
+
 def preparar_proyectos(api, sitio, carpeta_notas, ahora):
     usuario = sitio["usuario"]
     ocultar = {x.lower() for x in sitio.get("ocultar", [])}
@@ -604,6 +627,8 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
             "actualizado": repo.get("pushed_at") or repo.get("updated_at"),
             "nuevo": dias < int(sitio.get("dias_nuevo", 14)),
             "orden": int(nota["orden"]) if str(nota.get("orden", "")).lstrip("-").isdigit() else 1000,
+            "seccion": seccion_proyecto(nota, bool(datos_release or url_catalogo or nota.get("descarga")), nombre),
+            "sistema": nota.get("sistema"),
             "video": nota.get("video"),
             "extra_descargas": nota.get("descarga", []),
             "catalogo_url": url_catalogo,
@@ -625,50 +650,157 @@ NS_YT = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/s
          "media": "http://search.yahoo.com/mrss/"}
 
 
-def leer_feed_youtube(api, url):
-    raiz = ET.fromstring(api.url(url))
+# listas automáticas de cada canal: el prefijo sustituye al «UC» del identificador
+TIPOS_YT = {"largos": "UULF", "shorts": "UUSH", "directos": "UULV"}
+CAMPOS_VIDEO = ("id", "titulo", "enlace", "publicado", "canal", "tipo")
+FEED_YT = "https://www.youtube.com/feeds/videos.xml"
+RE_VIDEO = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+
+
+def enlace_video(vid, tipo):
+    return f"https://www.youtube.com/shorts/{vid}" if tipo == "shorts" else f"https://www.youtube.com/watch?v={vid}"
+
+
+def canales_youtube(sitio):
+    """Los canales de «youtube» en sitio.json, con cuántos vídeos de cada tipo salen en la portada.
+
+    Un tipo con 0 no sale: su feed solo se consulta para dejar su estado en el registro.
+    También entiende el formato antiguo, de un solo canal (canal_id, url y cuantos)."""
+    cfg = sitio.get("youtube") or {}
+    lista = cfg.get("canales")
+    if not isinstance(lista, list):
+        lista = [{"nombre": sitio.get("titulo"), "canal_id": cfg.get("canal_id"), "url": cfg.get("url"),
+                  "largos": cfg.get("cuantos", 3)}]
+    canales = []
+    for c in lista:
+        canal_id = str(c.get("canal_id") or "")
+        if not re.match(r"^UC[A-Za-z0-9_-]{22}$", canal_id):
+            continue
+        canales.append({"id": canal_id, "nombre": c.get("nombre") or sitio.get("titulo") or "",
+                        "url": url_segura(c.get("url")) or f"https://www.youtube.com/channel/{canal_id}",
+                        "tipos": {t: max(0, int(c[t])) for t in TIPOS_YT if t in c}})
+    return canales
+
+
+def leer_feed_youtube(cuerpo, tipo, canal, mezclado=False):
+    """Entradas de un feed como (vídeos del tipo pedido, total de entradas).
+
+    Los Shorts solo se descartan al pedir largos. «mezclado» es el feed del canal, que lo trae todo junto:
+    ahí se separan por /shorts/ en el enlace."""
+    entradas = ET.fromstring(cuerpo).findall("a:entry", NS_YT)
     videos = []
-    for e in raiz.findall("a:entry", NS_YT):
+    for e in entradas:
         vid = (e.findtext("yt:videoId", default="", namespaces=NS_YT) or "").strip()
         enlace = e.find("a:link", NS_YT)
-        href = enlace.get("href", "") if enlace is not None else ""
-        if not re.match(r"^[A-Za-z0-9_-]{6,20}$", vid) or "/shorts/" in href:
+        es_short = "/shorts/" in (enlace.get("href", "") if enlace is not None else "")
+        if not RE_VIDEO.match(vid) or es_short and tipo == "largos":
+            continue
+        if mezclado and es_short != (tipo == "shorts"):
             continue
         titulo = e.findtext("media:group/media:title", default="", namespaces=NS_YT) or e.findtext("a:title", default="", namespaces=NS_YT)
-        videos.append({"id": vid, "titulo": titulo.strip(), "fecha": e.findtext("a:published", default="", namespaces=NS_YT),
+        videos.append({"id": vid, "titulo": titulo.strip(), "enlace": enlace_video(vid, tipo),
+                       "publicado": e.findtext("a:published", default="", namespaces=NS_YT), "canal": canal, "tipo": tipo,
                        "descripcion": e.findtext("media:group/media:description", default="", namespaces=NS_YT) or ""})
-    return videos
+    videos.sort(key=lambda v: v["publicado"], reverse=True)
+    return videos, len(entradas)
 
 
-def leer_videos(api, sitio):
-    """Los últimos vídeos del canal, sin Shorts. Si YouTube no responde, la web sale sin ellos."""
-    cfg = sitio.get("youtube") or {}
-    canal = cfg.get("canal_id") or ""
-    if not re.match(r"^UC[A-Za-z0-9_-]{22}$", canal):
-        return [], []
-    cuantos = int(cfg.get("cuantos", 3))
-    base = "https://www.youtube.com/feeds/videos.xml"
-    # UULF… es la lista de subidas sin Shorts ni directos; si no responde, el feed del canal sin /shorts/
-    for url in (f"{base}?playlist_id=UULF{canal[2:]}", f"{base}?channel_id={canal}"):
+def leer_cache_youtube(ruta):
+    """Las últimas listas buenas: {id de la lista: [vídeos]}. Si falta o está rota, vacía."""
+    if not ruta or not os.path.exists(ruta):
+        return {}
+    listas = {}
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            guardadas = json.load(f)["listas"]
+        for lista, videos in guardadas.items():
+            limpios = []
+            for v in videos:
+                if v.get("tipo") in TIPOS_YT and RE_VIDEO.match(str(v.get("id") or "")) and fecha_segura(v.get("publicado")):
+                    limpio = {k: str(v.get(k) or "") for k in CAMPOS_VIDEO}
+                    limpio["enlace"] = enlace_video(limpio["id"], limpio["tipo"])
+                    limpios.append(limpio)
+            listas[lista] = limpios
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"Aviso: no se entiende la copia de los vídeos {ruta}: {e}", file=sys.stderr)
+        return {}
+    return listas
+
+
+def guardar_cache_youtube(ruta, listas):
+    """Solo datos que no cambian de una pasada a otra (ni visitas ni horas de lectura)."""
+    limpias = {k: [{c: v[c] for c in CAMPOS_VIDEO} for v in videos] for k, videos in listas.items() if videos}
+    os.makedirs(os.path.dirname(os.path.abspath(ruta)), exist_ok=True)
+    with open(ruta, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"listas": limpias}, f, ensure_ascii=False, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+def leer_lista_youtube(api, canal, tipo, cache):
+    """Una lista de un canal: su feed; si falla, el feed del canal; y si también falla, la última copia buena."""
+    lista = TIPOS_YT[tipo] + canal["id"][2:]
+    vias = [(lista, f"{FEED_YT}?playlist_id={lista}", False)]
+    if canal["tipos"][tipo]:  # lo que no sale en la portada solo se consulta
+        vias.append((canal["id"], f"{FEED_YT}?channel_id={canal['id']}", True))
+    for nombre, url, mezclado in vias:
+        marca = f"YouTube | {canal['nombre']} | {tipo} | {nombre}"
         try:
-            videos = leer_feed_youtube(api, url)
-        except Exception as e:
+            estado, cuerpo = api.estado(url)
+        except ErrorWeb as e:
+            print(f"{marca} | sin respuesta | 0 entradas")
             print(f"Aviso: no se ha podido leer {url}: {e}", file=sys.stderr)
             continue
+        videos, total = [], 0
+        if estado == 200:
+            try:
+                videos, total = leer_feed_youtube(cuerpo, tipo, canal["nombre"], mezclado)
+            except ET.ParseError as e:
+                print(f"Aviso: no se entiende {url}: {e}", file=sys.stderr)
+        elif canal["tipos"][tipo]:
+            print(f"Aviso: no se ha podido leer {url}: respondió {estado}", file=sys.stderr)
+        detalle = f" ({len(videos)} de {tipo})" if mezclado else ""
+        print(f"{marca} | HTTP {estado} | {total} entradas{detalle}")
         if videos:
-            break
-    else:
-        return [], []
-    videos.sort(key=lambda v: v["fecha"], reverse=True)
-    todos = videos
-    videos = videos[:cuantos]
-    for v in videos:
+            return videos
+    if not canal["tipos"][tipo]:
+        return []
+    guardados = cache.get(lista) or []
+    print(f"YouTube | {canal['nombre']} | {tipo} | copia guardada | {len(guardados)} entradas")
+    return guardados
+
+
+def leer_miniatura(api, v):
+    """La miniatura de un vídeo. En los Shorts, la grande: se recorta en vertical y así se ve nítida."""
+    for nombre in (("hqdefault", "mqdefault") if v["tipo"] == "shorts" else ("mqdefault",)):
         try:
-            v["miniatura"] = api.url(f"https://i.ytimg.com/vi/{v['id']}/mqdefault.jpg")
+            return api.url(f"https://i.ytimg.com/vi/{v['id']}/{nombre}.jpg")
         except Exception as e:
-            print(f"Aviso: sin miniatura para {v['id']}: {e}", file=sys.stderr)
-            v["miniatura"] = None
-    return videos, todos
+            print(f"Aviso: sin miniatura {nombre} para {v['id']}: {e}", file=sys.stderr)
+    return None
+
+
+def leer_videos(api, sitio, ruta_cache=None):
+    """Los vídeos de la portada, por tipo, y todos los largos leídos del primer canal que los tiene
+    (de sus descripciones sale qué vídeo es de qué proyecto)."""
+    cache = leer_cache_youtube(ruta_cache)
+    portada_yt = {t: [] for t in TIPOS_YT}
+    todos, listas = [], {}
+    for canal in canales_youtube(sitio):
+        for tipo, cuantos in canal["tipos"].items():
+            videos = leer_lista_youtube(api, canal, tipo, cache)
+            if not cuantos:
+                continue
+            listas[TIPOS_YT[tipo] + canal["id"][2:]] = videos
+            if tipo == "largos" and not todos:
+                todos = videos
+            portada_yt[tipo] += videos[:cuantos]
+    if ruta_cache:
+        guardar_cache_youtube(ruta_cache, listas)
+    for videos in portada_yt.values():
+        videos.sort(key=lambda v: fecha_local(v["publicado"]) or fecha_local("1970-01-01"), reverse=True)
+        for v in videos:
+            v["miniatura"] = leer_miniatura(api, v)
+    return portada_yt, todos
 
 
 def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
@@ -686,7 +818,7 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
     usuario = re.escape(sitio["usuario"])
     dominio = re.escape(urllib.parse.urlsplit(sitio["url"]).netloc)
     patrones = [rf"github\.com/{usuario}/([A-Za-z0-9._-]+)", rf"{dominio}/proyectos/([A-Za-z0-9._-]+)"]
-    for v in sorted(todos, key=lambda v: v["fecha"]):  # del más viejo al más nuevo: gana el último
+    for v in sorted(todos, key=lambda v: v["publicado"]):  # del más viejo al más nuevo: gana el último
         texto = f"{v['titulo']}\n{v.get('descripcion', '')}"
         vistos = set()
         for patron in patrones:
@@ -699,8 +831,8 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
             vistos.add("guias/" + m.group(1).rstrip(".").lower())
         for repo in vistos:
             previo = enlaces.get(repo)
-            if not previo or previo.get("fecha", "") <= v["fecha"]:
-                enlaces[repo] = {"id": v["id"], "titulo": v["titulo"], "fecha": v["fecha"]}
+            if not previo or previo.get("fecha", "") <= v["publicado"]:
+                enlaces[repo] = {"id": v["id"], "titulo": v["titulo"], "fecha": v["publicado"]}
     for p in proyectos:
         e = enlaces.get(p["repo"].lower()) or enlaces.get(p["slug"])
         if not p["video"] and e:
@@ -717,27 +849,95 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
             f.write("\n")
 
 
+def cabeza_seccion(ident, titulo, enlace="", texto=""):
+    mas = f'<a class="seccion-mas" href="{esc(enlace)}" target="_blank" rel="noopener">{esc(texto)}</a>' if enlace else ""
+    return f'<div class="seccion-cabeza"><h2 id="t-{ident}">{esc(titulo)}</h2>{mas}</div>'
+
+
+def tarjeta_video(v):
+    imagen = (f'<img src="videos/{esc(v["id"])}.jpg" alt="" width="320" height="180" loading="lazy" decoding="async">'
+              if v["miniatura"] else '<span class="video-sin-imagen"></span>')
+    return f"""<li class="video">
+  <a href="{esc(v['enlace'])}" target="_blank" rel="noopener">
+    <span class="video-imagen">{imagen}<span class="video-play" aria-hidden="true"></span></span>
+    <span class="video-titulo">{esc(v['titulo'])}</span>
+    <span class="video-fecha">{esc(fecha_texto(v['publicado']))}</span>
+  </a>
+</li>"""
+
+
+def canal_con(sitio, tipo):
+    """El primer canal de YouTube que enseña vídeos de ese tipo."""
+    return next((c for c in canales_youtube(sitio) if c["tipos"].get(tipo)), None)
+
+
 def bloque_videos(sitio, videos):
     if not videos:
         return ""
-    canal = (sitio.get("youtube") or {}).get("url") or "https://www.youtube.com"
+    return f"""<section class="ancho seccion" id="videos" aria-labelledby="t-videos">
+  {cabeza_seccion("videos", "Últimos vídeos", canal_con(sitio, "largos")["url"], "Ver todos en YouTube")}
+  <ul class="videos" role="list">
+{chr(10).join(tarjeta_video(v) for v in videos)}
+  </ul>
+</section>
+"""
+
+
+def bloque_shorts(sitio, shorts):
+    """Los Shorts de todos los canales, juntos y del más nuevo al más viejo. El filtro lo pone ui.js."""
+    if not shorts:
+        return ""
+    con_shorts = {v["canal"] for v in shorts}
+    canales = [c["nombre"] for c in canales_youtube(sitio) if c["nombre"] in con_shorts]
+    filtro = ""
+    if len(canales) > 1:
+        botones = "".join(f'<button type="button" class="filtro-boton" data-canal="{esc(c)}" aria-pressed="false">{esc(c)}</button>'
+                          for c in canales)
+        filtro = (f'<div class="filtro" data-filtro="shorts-lista" role="group" aria-label="Filtrar los Shorts por canal" hidden>'
+                  f'<button type="button" class="filtro-boton" data-canal="" aria-pressed="true">Todos</button>{botones}</div>')
     tarjetas = []
-    for v in videos:
-        imagen = (f'<img src="videos/{esc(v["id"])}.jpg" alt="" width="320" height="180" loading="lazy">'
+    for v in shorts:
+        imagen = (f'<img src="videos/{esc(v["id"])}.jpg" alt="" width="480" height="360" loading="lazy" decoding="async">'
                   if v["miniatura"] else '<span class="video-sin-imagen"></span>')
-        tarjetas.append(f"""<li class="video">
-  <a href="https://www.youtube.com/watch?v={esc(v['id'])}" target="_blank" rel="noopener">
-    <span class="video-imagen">{imagen}<span class="video-play" aria-hidden="true"></span></span>
-    <span class="video-titulo">{esc(v['titulo'])}</span>
-    <span class="video-fecha">{esc(fecha_texto(v['fecha']))}</span>
+        tarjetas.append(f"""<li class="short" data-canal="{esc(v['canal'])}">
+  <a href="{esc(v['enlace'])}" target="_blank" rel="noopener">
+    <span class="short-imagen">{imagen}<span class="short-canal">{esc(v['canal'])}</span></span>
+    <span class="short-titulo">{esc(v['titulo'])}</span>
   </a>
 </li>""")
-    return f"""<section class="ancho seccion videos-seccion" id="videos" aria-labelledby="t-videos">
-  <h2 id="t-videos">Últimos vídeos</h2>
-  <ul class="videos" role="list">
+    return f"""<section class="ancho seccion" id="shorts" aria-labelledby="t-shorts">
+  {cabeza_seccion("shorts", "Shorts")}
+  {filtro}
+  <ul class="shorts" id="shorts-lista" role="list">
 {chr(10).join(tarjetas)}
   </ul>
-  <p class="videos-mas"><a href="{esc(canal)}" target="_blank" rel="noopener">Ver todos en YouTube</a></p>
+</section>
+"""
+
+
+def canal_por_dominio(sitio, dominio):
+    """El enlace de «canales» (sitio.json) que lleva a ese sitio, o None."""
+    for c in sitio.get("canales", []):
+        host = (urllib.parse.urlsplit(url_segura(c.get("url")) or "").hostname or "").lower()
+        if host == dominio or host.endswith("." + dominio):
+            return c
+    return None
+
+
+def bloque_directos(sitio, directos):
+    """El canal de directos: los últimos emitidos y dónde verlos. Sin vídeos, quedan los enlaces."""
+    canal = canal_con(sitio, "directos")
+    if not canal:
+        return ""
+    twitch = canal_por_dominio(sitio, "twitch.tv")
+    enlaces = f'<a class="canal" href="{esc(canal["url"])}" rel="noopener"><span class="canal-texto">Canal de directos en YouTube</span></a>'
+    if twitch:
+        enlaces += f'<a class="canal" href="{esc(twitch["url"])}" rel="noopener"><span class="canal-texto">En directo en Twitch</span></a>'
+    lista = f'<ul class="videos" role="list">\n{chr(10).join(tarjeta_video(v) for v in directos)}\n  </ul>' if directos else ""
+    return f"""<section class="ancho seccion" id="directos" aria-labelledby="t-directos">
+  {cabeza_seccion("directos", canal["nombre"])}
+  {lista}
+  <div class="canales canales-directos">{enlaces}</div>
 </section>
 """
 
@@ -829,31 +1029,80 @@ def pagina_guia(sitio, g):
     </div>
   </div>
 </article>"""
-    return pagina(sitio, g["titulo"], g["resumen"] or g["titulo"], cuerpo, 2, f"guias/{g['slug']}/", actual="guias")
+    ruta = f"guias/{g['slug']}/"
+    return pagina(sitio, g["titulo"], g["resumen"] or g["titulo"], cuerpo, 2, ruta, actual="guias",
+                  og_tipo="article", og_imagen="og-guias.png",
+                  ld=[migas_ld(sitio, ("Guías", "#guias"), (g["titulo"], ruta))])
 
 
 # ---------------------------------------------------------------- páginas
 
-def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None, scripts=""):
+@functools.lru_cache(maxsize=None)
+def version_archivo(nombre):
+    """estilo.css → estilo.css?v=<huella>: al cambiar, el navegador no sigue usando el que tenía guardado."""
+    with open(os.path.join(RAIZ, "plantilla", nombre), "rb") as f:
+        return f"{nombre}?v={hashlib.sha256(f.read()).hexdigest()[:10]}"
+
+
+def politica_csp(sitio):
+    """Qué puede cargar una página: solo lo de la propia web, más imágenes de fuera (README y ofertas).
+
+    Sin scripts dentro de la página: todos van en su archivo."""
+    guiones, conexiones = "'self'", "'self'"
+    codigo = codigo_goatcounter(sitio)
+    if codigo:  # el contador opcional de sitio.json
+        guiones += " https://gc.zgo.at"
+        conexiones += f" https://{codigo}.goatcounter.com"
+    return (f"default-src 'self'; script-src {guiones}; style-src 'self'; img-src 'self' https: data:; "
+            f"connect-src {conexiones}; object-src 'none'; base-uri 'self'; form-action 'none'")
+
+
+def json_ld(datos):
+    """Datos para buscadores. Es texto, no código; se escapa para que nada pueda cerrar la etiqueta."""
+    texto = json.dumps(dict({"@context": "https://schema.org"}, **datos), ensure_ascii=False)
+    for c in "<>&":
+        texto = texto.replace(c, f"\\u{ord(c):04x}")
+    return f'\n<script type="application/ld+json">{texto}</script>'
+
+
+def migas_ld(sitio, *pasos):
+    base = sitio["url"].rstrip("/") + "/"
+    return {"@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": i, "name": nombre, "item": base + ruta}
+        for i, (nombre, ruta) in enumerate([(sitio["titulo"], ""), *pasos], 1)]}
+
+
+# imagen de la vista previa al compartir -> su texto alternativo (None: el título de la web)
+OG_IMAGENES = {"og.png": None, "og-pc.png": TITULO_PC, "og-guias.png": "Guías paso a paso"}
+
+
+def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None, scripts="",
+           og_tipo="website", og_imagen="og.png", ld=()):
     if pre is None:
         pre = "../" * nivel
-    url = sitio["url"].rstrip("/") + "/" + ruta
-    nav = [("proyectos", "Proyectos", f"{pre}#proyectos")]
-    if sitio.get("_hay_guias"):
-        nav.append(("guias", "Guías", f"{pre}#guias"))
-    nav += [("descargas", "Descargas", f"{pre}descargas/"),
-            ("canales", "Canales", f"{pre}#canales")]
+    base = sitio["url"].rstrip("/")
+    url = base + "/" + ruta
+    # el menú solo lleva lo que hay; en /pc/, nada de ofertas (sus datos son de uso no comercial)
+    nav = [("videos", "Vídeos", f"{pre}#videos", sitio.get("_hay_videos")),
+           ("shorts", "Shorts", f"{pre}#shorts", sitio.get("_hay_shorts")),
+           ("descargas", "Descargas", f"{pre}descargas/", True),
+           ("ofertas", "Ofertas", f"{pre}#ofertas", sitio.get("ofertas") and not ruta.startswith("pc/")),
+           ("guias", "Guías", f"{pre}#guias", sitio.get("_hay_guias")),
+           ("canales", "Canales", f"{pre}#canales", True)]
     marca_actual = ' aria-current="page"'
     enlaces_nav = "".join(
         f'<a href="{href}"{marca_actual if clave == actual else ""}>{texto}</a>'
-        for clave, texto, href in nav)
+        for clave, texto, href, sale in nav if sale)
     # la herramienta del PC, arriba a la izquierda y bien a la vista en todas las páginas
     enlace_pc = f'<a class="enlace-pc" href="{pre}pc/"{marca_actual if actual == "pc" else ""}>{esc(TITULO_PC)}</a>'
+    if any(x in cuerpo for x in ("<pre", "data-copiar=", "data-filtro=")):
+        scripts = f'\n<script src="{pre}{version_archivo("ui.js")}" defer></script>' + scripts
     titulo_completo = titulo if titulo == sitio["titulo"] else f"{titulo} | {sitio['titulo']}"
     return f"""<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{politica_csp(sitio)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(titulo_completo)}</title>
 <meta name="description" content="{esc(descripcion)}">
@@ -861,19 +1110,23 @@ def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None,
 <meta property="og:title" content="{esc(titulo)}">
 <meta property="og:description" content="{esc(descripcion)}">
 <meta property="og:url" content="{esc(url)}">
-<meta property="og:type" content="website">
+<meta property="og:type" content="{esc(og_tipo)}">
 <meta property="og:site_name" content="{esc(sitio['titulo'])}">
 <meta property="og:locale" content="es_ES">
-<meta property="og:image" content="{esc(sitio['url'].rstrip('/'))}/og.png">
+<meta property="og:image" content="{esc(base)}/{og_imagen}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="{esc(sitio['titulo'])}">
+<meta property="og:image:alt" content="{esc(OG_IMAGENES[og_imagen] or sitio['titulo'])}">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="{esc(sitio['url'].rstrip('/'))}/og.png">{contador_visitas(sitio)}
+<meta name="twitter:image" content="{esc(base)}/{og_imagen}">{contador_visitas(sitio)}
 <meta name="theme-color" content="#1d5a43">
 <link rel="alternate" type="application/atom+xml" title="{esc(sitio['titulo'])}" href="{pre}feed.xml">
 <link rel="icon" href="{pre}icono.svg" type="image/svg+xml">
-<link rel="stylesheet" href="{pre}estilo.css">
+<link rel="apple-touch-icon" href="{pre}apple-touch-icon.png">
+<link rel="manifest" href="{pre}manifest.webmanifest">
+<link rel="preload" href="{pre}fuentes/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{pre}fuentes/atkinson.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{pre}{version_archivo("estilo.css")}">{"".join(json_ld(x) for x in ld)}
 </head>
 <body>
 <a class="saltar" href="#contenido">Ir al contenido</a>
@@ -898,7 +1151,7 @@ def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None,
   </div>
   <div class="ancho"><p class="pie-vuelos"><a href="{pre}vuelos/">Vuelos</a></p></div>
 </footer>
-{SCRIPT_COPIAR if "<pre" in cuerpo else ""}{scripts}
+{scripts}
 </body>
 </html>
 """
@@ -924,50 +1177,17 @@ def aviso_visitas(sitio):
             'sin cookies y sin guardar datos de quien entra.')
 
 
-# botón «Copiar» en cada bloque de código (sin dependencias)
-SCRIPT_COPIAR = """<script>
-document.querySelectorAll('.texto pre').forEach(function (pre) {
-  var caja = document.createElement('div');
-  caja.className = 'bloque-codigo';
-  pre.parentNode.insertBefore(caja, pre);
-  caja.appendChild(pre);
-  var b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'copiar-boton';
-  b.textContent = 'Copiar';
-  b.setAttribute('aria-live', 'polite');
-  caja.appendChild(b);
-  function aviso(ok) {
-    b.textContent = ok ? 'Copiado' : 'Selecciónalo y cópialo';
-    setTimeout(function () { b.textContent = 'Copiar'; }, 2000);
-  }
-  b.addEventListener('click', function () {
-    var texto = pre.innerText.replace(/\\n$/, '');
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(texto).then(function () { aviso(true); }, function () { aviso(false); });
-    } else {
-      var r = document.createRange();
-      r.selectNodeContents(pre);
-      var sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(r);
-      try { aviso(document.execCommand('copy')); } catch (e) { aviso(false); }
-    }
-  });
-});
-</script>"""
-
-
-def enlaces_canales(sitio, clase="canal"):
+def enlaces_canales(sitio, clase="canal", detalle=True):
     return "".join(
         f'<a class="{clase}" href="{esc(c["url"])}" rel="noopener">'
         f'<span class="canal-texto">{esc(c["texto"])}</span>'
-        + (f'<span class="canal-detalle">{esc(c.get("detalle"))}</span>' if clase and c.get("detalle") else "")
+        + (f'<span class="canal-detalle">{esc(c.get("detalle"))}</span>' if clase and detalle and c.get("detalle") else "")
         + "</a>"
         for c in sitio.get("canales", []))
 
 
-def chip_proyecto(p, pre):
+def estado_proyecto(p):
+    """Versión y fecha, o cuántos payloads hay, y las descargas."""
     rel = p["release"]
     if rel:
         estado = f'{esc(rel["tag"])}{" (beta)" if rel["beta"] else ""}, {esc(fecha_texto(rel["fecha"]))}'
@@ -978,47 +1198,118 @@ def chip_proyecto(p, pre):
             estado += f'<span class="chip-descargas">Actualizados el {esc(fecha_texto(p["catalogo"]["actualizado"]))}</span>'
     else:
         estado = f'Actualizado el {esc(fecha_texto(p["actualizado"]))}'
-    nuevo = '<span class="sello">Nuevo</span>' if p["nuevo"] else ""
     if p.get("descargas"):
         estado += f'<span class="chip-descargas">{descargas_texto(p["descargas"])}</span>'
+    return estado
+
+
+def botones_proyecto(p, pre):
+    """Los botones de su chip: el archivo de la última versión, o la lista de payloads y su dirección."""
+    rel, ruta = p["release"], f'{pre}proyectos/{esc(p["slug"])}/'
+    if rel:
+        archivos = [a for a in rel["archivos"] if not es_archivo_auxiliar(a["nombre"])]
+        if archivos:
+            return boton_archivo(archivos[0])
+        return f'<a class="pad" href="{ruta}#descarga"><span class="pad-nombre">Descargar</span></a>'
+    if p["catalogo"]:
+        botones = f'<a class="pad" href="{ruta}#lista"><span class="pad-nombre">Ver la lista</span></a>'
+        url = url_segura(p["catalogo_url"])
+        if url:
+            botones += f'<button type="button" class="pad pad-hueco" data-copiar="{esc(url)}" hidden>Copiar dirección</button>'
+        return botones
+    return f'<a class="pad" href="{ruta}"><span class="pad-nombre">Ver el proyecto</span></a>'
+
+
+def chip_proyecto(p, pre):
+    nuevo = '<span class="sello">Nuevo</span>' if p["nuevo"] else ""
     return f"""<li class="chip">
-  <a class="chip-enlace" href="{pre}proyectos/{esc(p['slug'])}/">
-    <span class="chip-nombre">{esc(p['titulo'])}</span>{nuevo}
-    <span class="chip-resumen">{esc(p['resumen']) or 'Sin descripción todavía.'}</span>
-    <span class="chip-estado">{estado}</span>
-  </a>
+  <div class="chip-cuerpo">
+    <h3 class="chip-titulo"><a href="{pre}proyectos/{esc(p['slug'])}/"><span class="chip-nombre">{esc(p['titulo'])}</span></a>{nuevo}</h3>
+    <p class="chip-resumen">{esc(p['resumen']) or 'Sin descripción todavía.'}</p>
+    <p class="chip-estado">{estado_proyecto(p)}</p>
+    <div class="pads">{botones_proyecto(p, pre)}</div>
+  </div>
 </li>"""
 
 
-def portada(sitio, proyectos, guias=(), videos=()):
-    if proyectos:
-        lista = "\n".join(chip_proyecto(p, "") for p in proyectos)
-        bloque = f'<ul class="chips" role="list">\n{lista}\n</ul>'
+def fila_proyecto(p, pre):
+    """Detrás del canal: en pequeño, solo el nombre y para qué sirve."""
+    nuevo = ' <span class="sello">Nuevo</span>' if p["nuevo"] else ""
+    return f"""<li class="detras-fila">
+  <h3 class="detras-nombre"><a href="{pre}proyectos/{esc(p['slug'])}/">{esc(p['titulo'])}</a>{nuevo}</h3>
+  <p>{esc(recortar(p['resumen'], 130)) or 'Sin descripción todavía.'}</p>
+</li>"""
+
+
+AVISO_AFILIADO = ("En calidad de Afiliado de Amazon, obtengo ingresos por las compras adscritas que cumplen "
+                  "los requisitos aplicables.")
+
+
+def bloque_ofertas(sitio):
+    """Hueco de las ofertas: las trae ofertas.js en el navegador, así no hay que publicar la web cada vez que cambian."""
+    cfg = sitio.get("ofertas") or {}
+    pagina_ofertas = url_segura(cfg.get("pagina"))
+    if not pagina_ofertas or not str(cfg.get("datos") or "").startswith("/"):
+        return ""
+    return f"""<section class="ancho seccion" id="ofertas" aria-labelledby="t-ofertas" data-ofertas="{esc(cfg['datos'])}">
+  {cabeza_seccion("ofertas", "Ofertas destacadas")}
+  <p class="ofertas-estado" role="status" hidden></p>
+  <ul class="ofertas" role="list" hidden></ul>
+  <p class="ofertas-mas"><a class="pad" href="{esc(pagina_ofertas)}"><span class="pad-nombre">Ver todas las ofertas</span></a></p>
+  <p class="ofertas-aviso">{AVISO_AFILIADO}</p>
+</section>
+"""
+
+
+def portada(sitio, proyectos, guias=(), videos=None):
+    videos = videos or {}
+    descargas = [p for p in proyectos if p["seccion"] == "descargas"]
+    detras = [p for p in proyectos if p["seccion"] != "descargas"]
+    if descargas:
+        lista = "\n".join(chip_proyecto(p, "") for p in descargas)
+        bloque = f'<ul class="chips" role="list">\n{lista}\n</ul>\n  <p class="a-descargas"><a href="descargas/">Ver todas las descargas en una página</a></p>'
     else:
-        bloque = '<p class="vacio">Aún no hay repositorios públicos. En cuanto haya uno, aparecerá aquí solo.</p>'
+        bloque = '<p class="vacio">Todavía no hay nada para descargar. En cuanto un proyecto publique una versión, aparecerá aquí solo.</p>'
     bloque_guias = ""
     if guias:
         bloque_guias = f"""<section class="ancho seccion" id="guias" aria-labelledby="t-guias">
-  <h2 id="t-guias">Guías</h2>
+  {cabeza_seccion("guias", "Guías prácticas")}
   {lista_guias(guias, "")}
 </section>
 """
+    bloque_detras = ""
+    if detras:
+        bloque_detras = f"""<section class="ancho seccion" id="detras" aria-labelledby="t-detras">
+  {cabeza_seccion("detras", "Detrás del canal")}
+  <ul class="detras" role="list">
+{chr(10).join(fila_proyecto(p, "") for p in detras)}
+  </ul>
+</section>
+"""
+    ofertas = bloque_ofertas(sitio)
+    # «proyectos» era el nombre de esta sección: los enlaces viejos a /#proyectos siguen llegando
     cuerpo = f"""<section class="portada ancho">
   <div class="placa-titulo">
     <h1 class="portada-titulo">{esc(sitio['titulo'])}</h1>
     <p class="portada-lema">{esc(sitio.get('lema', ''))}</p>
   </div>
+  <div class="rapidos">{enlaces_canales(sitio, clase="rapido", detalle=False)}</div>
 </section>
-<section class="ancho seccion-proyectos" id="proyectos" aria-labelledby="t-proyectos">
-  <h2 id="t-proyectos">Proyectos</h2>
+{bloque_videos(sitio, videos.get("largos"))}{bloque_shorts(sitio, videos.get("shorts"))}<section class="ancho seccion" id="descargas" aria-labelledby="t-descargas">
+  <span id="proyectos"></span>
+  {cabeza_seccion("descargas", "Descargas destacadas")}
   {bloque}
-  <p class="a-descargas"><a href="descargas/">Ver todas las descargas en una página</a></p>
 </section>
-{bloque_videos(sitio, videos)}{bloque_guias}<section class="ancho seccion" id="canales" aria-labelledby="t-canales">
-  <h2 id="t-canales">Canales</h2>
+{ofertas}{bloque_guias}{bloque_directos(sitio, videos.get("directos"))}{bloque_detras}<section class="ancho seccion" id="canales" aria-labelledby="t-canales">
+  {cabeza_seccion("canales", "Canales")}
   <div class="canales">{enlaces_canales(sitio)}</div>
 </section>"""
-    return pagina(sitio, sitio["titulo"], sitio.get("lema", ""), cuerpo, 0, "", actual="")
+    guiones = f'\n<script src="{version_archivo("ofertas.js")}" defer></script>' if ofertas else ""
+    base = sitio["url"].rstrip("/") + "/"
+    return pagina(sitio, sitio["titulo"], sitio.get("lema", ""), cuerpo, 0, "", actual="", scripts=guiones, ld=[{
+        "@type": "WebSite", "name": sitio["titulo"], "url": base, "description": sitio.get("lema", ""), "inLanguage": "es-ES",
+        "publisher": {"@type": "Organization", "name": sitio["titulo"], "url": base, "logo": base + "apple-touch-icon.png",
+                      "sameAs": [c["url"] for c in sitio.get("canales", [])]}}])
 
 
 def pagina_pc(sitio):
@@ -1038,7 +1329,8 @@ def pagina_pc(sitio):
   </section>
 </section>"""
     scripts = '\n<script src="logica.js"></script>\n<script src="app.js"></script>'
-    return pagina(sitio, TITULO_PC, LEMA_PC, cuerpo, 1, "pc/", actual="pc", scripts=scripts)
+    return pagina(sitio, TITULO_PC, LEMA_PC, cuerpo, 1, "pc/", actual="pc", scripts=scripts, og_imagen="og-pc.png",
+                  ld=[migas_ld(sitio, (TITULO_PC, "pc/"))])
 
 
 def boton_archivo(a):
@@ -1140,8 +1432,25 @@ Lo añades una vez y tienes la lista de abajo para descargar e instalar desde la
     return "".join(partes)
 
 
+def programa_ld(sitio, p):
+    """La ficha del programa para buscadores, solo si tiene algo que descargar."""
+    rel = p["release"]
+    if not rel or not rel["archivos"]:
+        return None
+    archivo = next((a for a in rel["archivos"] if not es_archivo_auxiliar(a["nombre"])), rel["archivos"][0])
+    ficha = {"@type": "SoftwareApplication", "name": p["titulo"], "description": p["resumen"],
+             "url": f"{sitio['url'].rstrip('/')}/proyectos/{p['slug']}/", "downloadUrl": archivo["url"],
+             "softwareVersion": rel["tag"], "applicationCategory": "UtilitiesApplication",
+             "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"},
+             "author": {"@type": "Organization", "name": sitio["titulo"], "url": sitio["url"].rstrip("/") + "/"}}
+    if p.get("sistema"):
+        ficha["operatingSystem"] = p["sistema"]
+    return ficha
+
+
 def pagina_proyecto(sitio, p):
     rel = p["release"]
+    ancla, nombre_seccion = ("descargas", "Descargas") if p["seccion"] == "descargas" else ("detras", "Detrás del canal")
     novedades = ""
     if rel and rel["notas"]:
         novedades = f'<section class="novedades"><h2 id="novedades">Novedades de la {esc(rel["tag"])}</h2>{rel["notas"]}</section>'
@@ -1150,7 +1459,7 @@ def pagina_proyecto(sitio, p):
     if not contenido and not p["catalogo"]:
         contenido = f'<p>Este proyecto aún no tiene explicación. Mientras tanto, el código está en <a href="{esc(p["url_repo"])}">GitHub</a>.</p>'
     cuerpo = f"""<article class="ancho proyecto">
-  <p class="migas"><a href="../../#proyectos">Proyectos</a></p>
+  <p class="migas"><a href="../../#{ancla}">{nombre_seccion}</a></p>
   <h1 class="proyecto-titulo">{esc(p['titulo'])}{sello}</h1>
   <p class="proyecto-resumen">{esc(p['resumen'])}</p>
   <div class="proyecto-rejilla">
@@ -1162,7 +1471,10 @@ def pagina_proyecto(sitio, p):
     </div>
   </div>
 </article>"""
-    return pagina(sitio, p["titulo"], p["resumen"] or p["titulo"], cuerpo, 2, f"proyectos/{p['slug']}/", actual="proyectos")
+    ruta = f"proyectos/{p['slug']}/"
+    programa = programa_ld(sitio, p)
+    return pagina(sitio, p["titulo"], p["resumen"] or p["titulo"], cuerpo, 2, ruta, actual=ancla,
+                  ld=[migas_ld(sitio, (nombre_seccion, f"#{ancla}"), (p["titulo"], ruta))] + ([programa] if programa else []))
 
 
 def pagina_descargas(sitio, proyectos):
@@ -1198,7 +1510,8 @@ def pagina_descargas(sitio, proyectos):
   <p class="pagina-lema">La última versión de cada proyecto. Cada archivo viene de las releases de GitHub.</p>
   {lista}
 </section>"""
-    return pagina(sitio, "Descargas", "La última versión de cada proyecto.", cuerpo, 1, "descargas/", actual="descargas")
+    return pagina(sitio, "Descargas", "La última versión de cada proyecto.", cuerpo, 1, "descargas/", actual="descargas",
+                  ld=[migas_ld(sitio, ("Descargas", "descargas/"))])
 
 
 PRIVACIDAD_FECHA = "2026-12-16"
@@ -1264,7 +1577,7 @@ elige directo-a-shorts y quita el acceso. Desde ese momento deja de poder subir 
 </article>"""
     return pagina(sitio, "Política de privacidad",
                   "Qué datos tocan la web de Cacharrear con Juan y sus herramientas, como directo-a-shorts.",
-                  cuerpo, 1, "privacidad/")
+                  cuerpo, 1, "privacidad/", ld=[migas_ld(sitio, ("Política de privacidad", "privacidad/"))])
 
 
 def pagina_404(sitio):
@@ -1312,9 +1625,16 @@ def feed(sitio, proyectos, guias=()):
 
 def mapa_sitio(sitio, proyectos, guias=()):
     base = sitio["url"].rstrip("/")
-    urls = ([f"{base}/", f"{base}/pc/", f"{base}/descargas/", f"{base}/privacidad/"]
-            + [f"{base}/proyectos/{p['slug']}/" for p in proyectos] + [f"{base}/guias/{g['slug']}/" for g in guias])
-    filas = "".join(f"<url><loc>{esc(u)}</loc></url>" for u in urls)
+
+    def cambio(p):
+        # la misma fecha que enseña su chip: versión, lista de payloads o último cambio en el código
+        fecha = (p["release"] or {}).get("fecha") or (p["catalogo"] or {}).get("actualizado") or p["actualizado"]
+        return fecha_corta(fecha)
+
+    urls = ([(f"{base}/{r}", "") for r in ("", "pc/", "descargas/", "privacidad/")]
+            + [(f"{base}/proyectos/{p['slug']}/", cambio(p)) for p in proyectos]
+            + [(f"{base}/guias/{g['slug']}/", fecha_corta(g["fecha"])) for g in guias])
+    filas = "".join(f"<url><loc>{esc(u)}</loc>{f'<lastmod>{f}</lastmod>' if f else ''}</url>" for u, f in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{filas}</urlset>\n'
 
 
@@ -1366,13 +1686,14 @@ def copiar_vuelos(salida):
         fh.write(html)
 
 
-def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_enlaces=None, carpeta_pc_datos=None):
+def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_enlaces=None, carpeta_pc_datos=None,
+            ruta_cache_youtube=None):
     carpeta_pc_datos = carpeta_pc_datos or os.path.join(RAIZ, "datos-pc")
     comprobar_pc(carpeta_pc_datos)
     guias = preparar_guias(carpeta_guias or os.path.join(RAIZ, "guias"), ahora)
-    sitio = dict(sitio, _hay_guias=bool(guias))
     proyectos = preparar_proyectos(api, sitio, carpeta_notas, ahora)
-    videos, todos = leer_videos(api, sitio)
+    videos, todos = leer_videos(api, sitio, ruta_cache_youtube)
+    sitio = dict(sitio, _hay_guias=bool(guias), _hay_videos=bool(videos["largos"]), _hay_shorts=bool(videos["shorts"]))
     enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias)
     if os.path.exists(salida):
         shutil.rmtree(salida)
@@ -1391,7 +1712,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         archivos[f"proyectos/{p['slug']}/index.html"] = pagina_proyecto(sitio, p)
     for gu in guias:
         archivos[f"guias/{gu['slug']}/index.html"] = pagina_guia(sitio, gu)
-    for v in videos:
+    for v in (v for lista in videos.values() for v in lista):
         if v["miniatura"]:
             os.makedirs(os.path.join(salida, "videos"), exist_ok=True)
             with open(os.path.join(salida, "videos", v["id"] + ".jpg"), "wb") as f:
@@ -1439,6 +1760,7 @@ def main(argv=None):
     ap.add_argument("--guias", default=os.path.join(RAIZ, "guias"))
     ap.add_argument("--enlaces", default=os.path.join(RAIZ, "datos", "videos-proyectos.json"),
                     help="dónde se guarda qué vídeo es de qué proyecto")
+    ap.add_argument("--cache-youtube", help="copia de las últimas listas de vídeos buenas, para cuando YouTube no responde")
     ap.add_argument("--datos", help="carpeta con respuestas guardadas (pruebas)")
     ap.add_argument("--ahora", help="fecha AAAA-MM-DD para las pruebas")
     ap.add_argument("--pc-datos", default=os.path.join(RAIZ, "datos-pc"),
@@ -1449,7 +1771,8 @@ def main(argv=None):
     api = ApiFalsa(a.datos) if a.datos else ApiGitHub(os.environ.get("GITHUB_TOKEN"))
     ahora = dt.datetime.now(ZONA) if not a.ahora else dt.datetime.fromisoformat(a.ahora).replace(tzinfo=ZONA)
     try:
-        proyectos, guias, huella = generar(api, sitio, a.salida, a.notas, ahora, a.guias, a.enlaces, a.pc_datos)
+        proyectos, guias, huella = generar(api, sitio, a.salida, a.notas, ahora, a.guias, a.enlaces, a.pc_datos,
+                                            a.cache_youtube)
     except ErrorWeb as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

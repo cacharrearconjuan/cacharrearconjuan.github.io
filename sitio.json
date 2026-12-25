@@ -5,27 +5,61 @@
   "url": "https://cacharrearconjuan.github.io",
   "canales": [
     {
-      "texto": "Canal de YouTube",
+      "texto": "YouTube",
       "detalle": "@CacharrearconJuan",
       "url": "https://www.youtube.com/@CacharrearconJuan"
     },
     {
-      "texto": "Directos en YouTube",
+      "texto": "Directos",
       "detalle": "@DirectoconJuan",
       "url": "https://www.youtube.com/@DirectoconJuan"
+    },
+    {
+      "texto": "TikTok",
+      "detalle": "@cacharrearconjuan",
+      "url": "https://www.tiktok.com/@cacharrearconjuan"
+    },
+    {
+      "texto": "Twitch",
+      "detalle": "cacharrearconjuan",
+      "url": "https://www.twitch.tv/cacharrearconjuan"
     },
     {
       "texto": "Telegram",
       "detalle": "t.me/CacharrearconJuan",
       "url": "https://t.me/CacharrearconJuan"
+    },
+    {
+      "texto": "GitHub",
+      "detalle": "cacharrearconjuan",
+      "url": "https://github.com/cacharrearconjuan"
     }
   ],
   "ocultar": [],
   "dias_nuevo": 14,
   "youtube": {
-    "canal_id": "UC6efY3r4Oiy0ns4ZEAVw4_A",
-    "url": "https://www.youtube.com/@CacharrearconJuan",
-    "cuantos": 3
+    "canales": [
+      {
+        "nombre": "Cacharrear con Juan",
+        "canal_id": "UC6efY3r4Oiy0ns4ZEAVw4_A",
+        "url": "https://www.youtube.com/@CacharrearconJuan",
+        "largos": 6,
+        "shorts": 8,
+        "directos": 0
+      },
+      {
+        "nombre": "Directo con Juan",
+        "canal_id": "UCK4h49E7Bol5DD-szyOgFgQ",
+        "url": "https://www.youtube.com/@DirectoconJuan",
+        "largos": 0,
+        "shorts": 8,
+        "directos": 3
+      }
+    ]
+  },
+  "ofertas": {
+    "datos": "/Ofertas/ofertas.json",
+    "pagina": "https://cacharrearconjuan.github.io/Ofertas/"
   },
   "goatcounter": "",
   "catalogos": {

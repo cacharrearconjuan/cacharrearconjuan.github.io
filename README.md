@@ -30,7 +30,7 @@ La página no busca por sí misma: con una llave (token) de GitHub que se guarda
 
 Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no publica y la web se queda como estaba.
 
-> GitHub apaga las tareas programadas de un repositorio público cuando pasa **60 días sin actividad** en él. Para que no ocurra, el workflow **Mantener activo** pasa una vez al día: vuelve a activar «Web» por si estuviera apagada y, si el último commit tiene 45 días o más, hace un commit vacío, que cuenta como actividad. Si aun así llega el correo de GitHub avisando, entra en **Actions → Web → Enable workflow**.
+> GitHub apaga las tareas programadas de un repositorio público cuando pasa **60 días sin actividad** en él, y avisa por correo. Si ocurre, entra en **Actions → Web → Enable workflow**. Cualquier commit cuenta como actividad.
 
 ## Qué sale en cada proyecto
 
@@ -43,7 +43,9 @@ Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no pub
 - **Vídeo:** si en la descripción de un vídeo del canal pones el enlace al repositorio (`github.com/cacharrearconjuan/<repo>`) o a su página en la web, sale solo el botón «Ver el vídeo» con su título. Con las guías pasa lo mismo: basta con enlazar su página (`cacharrearconjuan.github.io/guias/<nombre>/`). Si hay varios, el más nuevo. Los vídeos ocultos o privados no cuentan: sale cuando el vídeo es público. Lo que se ve se guarda en `datos/videos-proyectos.json` y en la caché de Actions, porque YouTube solo enseña los últimos 15 vídeos. El `video:` de una nota o de una guía manda sobre esto.
 - **«Nuevo»:** los 14 primeros días de un repositorio.
 
-Los proyectos salen del más nuevo al más antiguo.
+Los proyectos salen del más nuevo al más antiguo, salvo los que fijan su `orden`.
+
+En la portada van repartidos en dos sitios: **Descargas destacadas** (los que tienen versiones o un catálogo) y, al final y en pequeño, **Detrás del canal** (los demás). Se reparten solos; para decidirlo a mano, `seccion:` en su nota.
 
 ## Notas: añadir o cambiar cosas de un proyecto
 
@@ -56,6 +58,7 @@ resumen: Lo que sale en la portada, en una o dos frases.
 video: https://www.youtube.com/watch?v=...
 descarga: Manual en PDF | https://ejemplo.com/manual.pdf
 orden: 1
+seccion: descargas
 oculto: no
 ---
 
@@ -70,19 +73,29 @@ Texto en Markdown que sale antes del README.
 | `descarga` | Añade un botón de descarga más. Se puede repetir. Formato: `Texto \| dirección`. |
 | `catalogo` | Dirección de un `payloads.json` de Payload Manager: enseña la lista de payloads. También se puede poner en `sitio.json`, en `"catalogos"`. |
 | `orden` | Fija el proyecto arriba: `1` va antes que `2`, y los dos antes que los que no tienen orden. |
+| `seccion` | En qué parte de la portada sale: `descargas` o `detras`. Sin ella, se decide solo. |
+| `sistema` | Dónde funciona (`Windows 10, Windows 11`). Solo lo ven los buscadores. |
 | `oculto` | Con `si`, el proyecto no sale en la web. |
 
 Las líneas que empiezan por `#` dentro de la cabecera no cuentan: sirven para dejar campos preparados, como el `# video:` de las notas que ya hay.
 
-## Últimos vídeos
+## Vídeos, Shorts y directos
 
-En la portada, entre los proyectos y los canales, salen los 3 últimos vídeos de [@CacharrearconJuan](https://www.youtube.com/@CacharrearconJuan), en una fila. Al pulsar uno se abre en YouTube.
+La portada enseña los últimos vídeos largos de [@CacharrearconJuan](https://www.youtube.com/@CacharrearconJuan), los Shorts de los dos canales juntos (con un filtro por canal) y los últimos directos de [@DirectoconJuan](https://www.youtube.com/@DirectoconJuan).
 
-- Se leen del feed público de YouTube en cada pasada (cada hora): no hace falta clave ni cuenta.
-- No salen los Shorts ni los directos.
-- Las miniaturas se copian dentro de la web, así quien entra no carga nada de YouTube hasta que pulsa.
-- Si YouTube no responde, la web se publica igual sin la fila de vídeos, y vuelve en la pasada siguiente.
-- El canal y cuántos vídeos salen se cambian en `sitio.json`, en `"youtube"` (`canal_id` y `cuantos`).
+- Se leen de los feeds públicos de YouTube en cada pasada: no hace falta clave ni cuenta.
+- Cada canal va en `sitio.json`, en `"youtube"` → `"canales"`, con cuántos `largos`, `shorts` y `directos` salen. Con `0`, ese tipo no sale: solo se consulta para dejar su estado en el registro.
+- Si falla una lista, se saca del feed del canal; si también falla, se usa la última copia buena, que el workflow guarda en la caché de Actions (`--cache-youtube`). Así la web no se queda sin vídeos.
+- En el registro del paso «Generar la web» hay una línea por feed, con el código de la respuesta y cuántas entradas trae.
+- Las miniaturas se copian dentro de la web: quien entra no carga nada de YouTube hasta que pulsa.
+
+## Ofertas
+
+La sección «Ofertas destacadas» enseña las 6 últimas del [Radar de chollos](https://cacharrearconjuan.github.io/Ofertas/). Las trae `plantilla/ofertas.js` en el navegador al acercarse a la sección, así que la web no se publica cada vez que cambian. Si no se pueden leer, queda el botón «Ver todas las ofertas».
+
+- Se configura en `sitio.json`, en `"ofertas"`. Para quitar la sección, borra ese apartado.
+- Lleva el aviso del programa de Afiliados de Amazon: no se puede quitar mientras haya enlaces de afiliado.
+- **Nunca en `/pc/`**: sus datos son de uso no comercial (las pruebas lo comprueban).
 
 ## Guías
 
@@ -135,7 +148,7 @@ En `sitio.json`: el título, la frase de la portada, la dirección de la web y l
 
 ## Vista previa al compartir
 
-Al pegar un enlace de la web en Telegram, WhatsApp o X sale una tarjeta con la imagen `plantilla/og.png`, el título y el resumen de esa página.
+Al pegar un enlace de la web en Telegram, WhatsApp o X sale una tarjeta con una imagen (`plantilla/og.png`; las guías llevan `og-guias.png` y `/pc/`, `og-pc.png`), el título y el resumen de esa página.
 
 ## Contador de visitas (opcional)
 
@@ -154,10 +167,10 @@ En `https://cacharrearconjuan.github.io/feed.xml` hay un feed Atom con cada proy
 
 - `web/generar.py` hace la web. Solo usa Python 3.11 o superior y lo que trae `web/vendor` ([markdown-it-py](https://github.com/executablebooks/markdown-it-py) y mdurl, licencia MIT): no instala nada.
 - `web/datos_pc.py` prepara las piezas de «¿Qué le va a mi PC?» desde una copia de BuildCores OpenDB: `python3 web/datos_pc.py --opendb <carpeta> --salida datos-pc`. La página está en `pc/` (`logica.js` hace las comprobaciones; `app.js`, la página; `reglas.json`, las reglas).
-- Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad).
+- Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad) y las de las ofertas (`node tests/probar_ofertas.js`).
 - Ver la web en el PC sin GitHub: `python3 web/generar.py --salida _site --datos tests/datos/basico --enlaces _enlaces-prueba.json` y abrir `_site` con `python3 -m http.server -d _site`.
-- `plantilla/` se copia tal cual: estilo, icono, imagen para compartir y fuentes.
+- `plantilla/` se copia tal cual: estilo, iconos, imágenes para compartir, fuentes, `ui.js` (botones de copiar y filtro de Shorts) y `ofertas.js`.
+- Todas las páginas llevan una política de seguridad (CSP) que solo deja cargar scripts y estilos de la propia web: nada de `<script>` ni `style=` dentro del HTML. `/vuelos/` tiene la suya.
 - El workflow «Web» solo lee el repositorio: los vídeos ya enlazados (`datos/videos-proyectos.json`) se guardan en la caché de Actions.
-- «Mantener activo» (`.github/workflows/mantener-activo.yml`) es el único que escribe: un commit vacío como mucho cada 45 días, y solo si nadie ha tocado el repositorio en ese tiempo.
-- Fuentes: Bricolage Grotesque y Atkinson Hyperlegible Next, con licencia SIL OFL (en `plantilla/fuentes/`). Van dentro de la web: no se cargan de Google ni de ningún otro sitio.
-- Las acciones del workflow van fijadas por commit: checkout v7.0.1, cache/restore y cache/save v5.1.0, upload-pages-artifact v5.0.0 y deploy-pages v5.0.1.
+- Fuentes: Bricolage Grotesque y Atkinson Hyperlegible Next, con licencia SIL OFL (en `plantilla/fuentes/`), en WOFF2. Bricolage va con el tamaño óptico fijado en 96 para que pese la mitad. Van dentro de la web: no se cargan de Google ni de ningún otro sitio.
+- Las acciones del workflow van fijadas por commit: checkout v7.0.1, cache/restore y cache/save v5.1.0, upload-pages-artifact v5.0.1 y deploy-pages v5.0.1.
