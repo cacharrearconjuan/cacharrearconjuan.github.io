@@ -584,7 +584,30 @@ def prueba_secciones():
         orden[f[:-3]] = (datos.get("seccion"), int(datos.get("orden", 1000)))
     de = lambda s: [n for n, (x, _) in sorted(orden.items(), key=lambda p: p[1][1]) if x == s]  # noqa: E731
     comprobar(de("descargas") == ["PS5-AutoupdaterPM", "mis-payloads-ps5", "lanzador-scrcpy"], f"notas: descargas en su orden ({de('descargas')})")
-    comprobar(sorted(de("detras")) == ["Ofertas", "cacharrear-idiomas", "directo-a-shorts", "radar-scene"], f"notas: los cuatro bots, detrás ({de('detras')})")
+    comprobar(de("detras") == [], f"notas: nada en Detrás del canal ({de('detras')})")
+
+    # los repositorios de uso propio no salen en ningún sitio: ni en la portada, ni con página, ni en el feed
+    propios = ["directo-a-shorts", "cacharrear-idiomas", "radar-scene", "Ofertas"]
+    with tempfile.TemporaryDirectory() as t:
+        d, salida = os.path.join(t, "d"), os.path.join(t, "web")
+        shutil.copytree(os.path.join(DATOS, "basico"), d)
+        with open(os.path.join(d, "api.json"), encoding="utf-8") as f:
+            api = json.load(f)
+        clave = next(k for k in api if k.startswith(f"/users/{U}/repos"))
+        for n in propios:
+            api[clave].append(dict(api[clave][0], name=n, html_url=f"https://github.com/{U}/{n}", description="Uso propio"))
+        with open(os.path.join(d, "api.json"), "w", encoding="utf-8") as f:
+            json.dump(api, f)
+        codigo, err = generar(salida, carpeta_datos=d)
+        comprobar(codigo == 0, f"ocultos: genera ({err.strip()[:150]})")
+        portada = leer(salida, "index.html")
+        comprobar('id="detras"' not in portada and "Detrás del canal" not in portada, "ocultos: sin sección Detrás del canal")
+        comprobar('id="ofertas"' in portada, "ocultos: la sección de ofertas sigue")
+        for n in propios:
+            comprobar(not os.path.exists(os.path.join(salida, "proyectos", n.lower())), f"ocultos: {n} no tiene página")
+            for ruta in ("index.html", "descargas/index.html", "feed.xml", "sitemap.xml"):
+                texto = leer(salida, ruta).lower()
+                comprobar(f"proyectos/{n.lower()}/" not in texto and f"github.com/{U}/{n.lower()}" not in texto, f"ocultos: {n} no sale en {ruta}")
 
 
 def prueba_seguridad_paginas():
