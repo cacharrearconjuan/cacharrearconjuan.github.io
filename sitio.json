@@ -43,6 +43,7 @@
   ],
   "dias_nuevo": 14,
   "youtube": {
+    "max_dias_shorts": 365,
     "canales": [
       {
         "nombre": "Cacharrear con Juan",

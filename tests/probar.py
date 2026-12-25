@@ -289,6 +289,24 @@ def prueba_web():
         priv = leer(salida, "privacidad/index.html")
         comprobar("youtube.upload" in priv and "uso limitado" in priv and "myaccount.google.com/permissions" in priv,
                   "privacidad: permisos de Google, uso limitado y cómo retirarlos")
+        comprobar("Actualizada el 25 de diciembre de 2026" in " ".join(priv.split()), "privacidad: fecha")
+        trozo = {k: " ".join(priv.split(f'id="{k}"', 1)[1].split("<h3", 1)[0].split("<h2", 1)[0].split())
+                 for k in ("web", "herramientas", "directo-a-shorts", "cacharrear-idiomas", "datos")}
+        comprobar("no usa cookies propias" in trozo["web"] and "ni usa rastreadores" in trozo["web"], "privacidad: la web, sin cookies ni rastreadores")
+        comprobar("@CacharrearconJuan" in trozo["herramientas"] and "@DirectoconJuan" in trozo["herramientas"]
+                  and "nadie más puede registrarse" in trozo["herramientas"], "privacidad: solo los dos canales propios")
+        s = trozo["directo-a-shorts"]
+        comprobar("Directo con Juan o Cacharrear con Juan" in s and all(f"<code>{x}</code>" in s for x in ("youtube.upload", "youtube.readonly"))
+                  and "force-ssl" not in s, "privacidad: directo-a-shorts, los dos canales y sus permisos")
+        comprobar(all(x in s for x in ("Groq", "Gemini", "Texto:", "visitas", "fotogramas", "Audio:")), "privacidad: directo-a-shorts, lo que envía fuera")
+        s = trozo["cacharrear-idiomas"]
+        comprobar(all(f"<code>{x}</code>" in s for x in ("youtube.readonly", "youtube.force-ssl")) and "youtube.upload" not in s
+                  and "Los capítulos y el audio doblado solo los prepara" in s, "privacidad: cacharrear-idiomas, sus permisos y lo que no sube")
+        comprobar(all(x in s for x in ("Groq", "Gemini", "el audio del vídeo, su título, su descripción", "Microsoft")), "privacidad: cacharrear-idiomas, lo que envía fuera")
+        comprobar(all(x in priv for x in ("developers.google.com/terms/api-services-user-data-policy", "youtube.com/t/terms", "policies.google.com/privacy"))
+                  and "con nadie" not in priv, "privacidad: políticas de Google y YouTube, y sin decir que no se comparte nada")
+        comprobar([p for p in paginas_html(salida) if "cacharrear-idiomas" in leer(salida, p)] == [os.path.join("privacidad", "index.html")],
+                  "privacidad: cacharrear-idiomas solo se nombra ahí")
         comprobar('href="privacidad/"' in portada and "/privacidad/" in leer(salida, "sitemap.xml"),
                   "privacidad: enlazada en el pie y en el sitemap")
 
@@ -591,6 +609,81 @@ def prueba_youtube():
         publicada = Mini("cacharrearconjuan.github.io/videos/x.jpg")
         comprobar(g.leer_miniatura(publicada, {"id": "x", "tipo": "shorts"}, "https://cacharrearconjuan.github.io/") == b"https://cacharrearconjuan.github.io/videos/x.jpg",
                   "miniatura: si YouTube no la da, la de la web publicada")
+
+
+def prueba_orden_y_antiguos():
+    print("Orden de los directos y Shorts antiguos")
+
+    def v(vid, titulo, publicado, tipo="directos", canal="Directo con Juan"):
+        return {"id": vid, "titulo": titulo, "publicado": publicado, "canal": canal, "tipo": tipo, "enlace": g.enlace_video(vid, tipo)}
+
+    def ids(videos):
+        return [x["id"] for x in videos]
+
+    # el caso real: YouTube da al #22 una fecha posterior a la del #23
+    gta = "GTA 6 Modo Historia #{} | CAPITULO {} | PS5"
+    d21 = v("byKs3ibpt0g", gta.format(21, 4), "2026-12-14T00:38:34+00:00")
+    d22 = v("ljuCRRWw3sM", gta.format(22, 4), "2026-12-14T23:18:45+00:00")
+    d23 = v("AXA3qZJ9saE", gta.format(23, 4), "2026-12-14T18:14:02+00:00")
+    for entrada in ([d21, d22, d23], [d22, d23, d21], [d23, d21, d22]):
+        comprobar(ids(g.ordenar_videos(entrada, "directos")) == ids([d23, d22, d21]), "directos: #23, #22 y #21")
+    comprobar(ids(g.ordenar_videos([d21, d22, d23], "largos")) == ids([d22, d23, d21]), "los que no son directos, por fecha")
+    suelto = v("suelto00001", "Probando el volante", "2026-12-14T20:00:00+00:00")
+    comprobar(ids(g.ordenar_videos([d21, suelto, d22, d23], "directos")) == ids([d23, suelto, d22, d21]), "directos sin número: se quedan en su puesto, por fecha")
+    r9, r8 = (v(f"residente{n:02d}", f"Resident Evil Requiem #{n}", f) for n, f in ((9, "2026-12-10T10:00:00+00:00"), (8, "2026-12-15T10:00:00+00:00")))
+    comprobar(ids(g.ordenar_videos([r9, d21, d22, d23, r8], "directos")) == ids([r9, d23, d22, d21, r8]), "directos: cada serie con su numeración")
+    a, b = v("etiqueta001", "Carreras #fc24 en directo", "2026-12-02T10:00:00+00:00"), v("etiqueta002", "Carreras #99x en directo", "2026-12-01T10:00:00+00:00")
+    comprobar(ids(g.ordenar_videos([b, a], "directos")) == ids([a, b]), "directos: una etiqueta no es un número de serie")
+
+    ahora = g.dt.datetime(2026, 12, 25, 12, tzinfo=g.ZONA)
+    hace = lambda dias: (ahora - g.dt.timedelta(days=dias)).isoformat()  # noqa: E731
+    lista = [v("reciente001", "Nuevo", hace(1), "shorts"), v("justo000001", "Justo", hace(365), "shorts"), v("antiguo0001", "Viejo", hace(366), "shorts")]
+    comprobar(ids(g.sin_antiguos(lista, 365, ahora)) == ["reciente001", "justo000001"], "Shorts: el de más de 365 días se descarta y el reciente entra")
+    comprobar(g.sin_antiguos(lista, 0, ahora) == lista, "Shorts: con 0, sin límite")
+    sitio = json.load(open(os.path.join(RAIZ, "sitio.json"), encoding="utf-8"))
+    comprobar(sitio["youtube"].get("max_dias_shorts") == 365, "sitio.json: Shorts de un año como mucho")
+
+    # en la portada, con cuatro directos para tres huecos y un Short de 2024
+    d24 = v("directo0024", gta.format(24, 5), "2026-12-13T10:00:00+00:00")
+    corto, viejo = v("shortNUEVO1", "Short nuevo", "2026-12-24T18:00:00+00:00", "shorts"), v("shortVIEJO1", "Short viejo", "2024-01-02T21:49:29+00:00", "shorts")
+    with tempfile.TemporaryDirectory() as t:
+        d, salida, copia = os.path.join(t, "d"), os.path.join(t, "web"), os.path.join(t, "copia.json")
+        shutil.copytree(os.path.join(DATOS, "basico"), d)
+        with open(os.path.join(d, "urls.json"), encoding="utf-8") as f:
+            urls = {k: x for k, x in json.load(f).items() if "youtube.com" not in k and "ytimg.com" not in k}
+        with open(os.path.join(d, "urls.json"), "w", encoding="utf-8") as f:
+            json.dump(urls, f)
+        with open(copia, "w", encoding="utf-8") as f:
+            json.dump({"listas": {"UULV" + CANAL_B: [d22, d23, d21, d24], "UUSH" + CANAL_B: [corto, viejo]}}, f)
+        codigo, err = generar(salida, carpeta_datos=d, respaldo=copia, ahora="2026-12-25")
+        portada = leer(salida, "index.html")
+        directos = portada.split('id="directos"', 1)[1].split("</section>", 1)[0]
+        comprobar(codigo == 0 and re.findall(r"watch\?v=([\w-]+)", directos) == ids([d24, d23, d22]), f"portada: los tres directos con el número más alto ({err.strip()[:100]})")
+        comprobar("video-fecha" not in directos and "de diciembre de 2026" not in directos, "portada: los directos, sin fecha")
+        comprobar("shortNUEVO1" in portada and "shortVIEJO1" not in portada, "portada: sin Shorts de más de un año")
+        comprobar("shortVIEJO1" in leer(salida, "videos/listas.json"), "la copia de las listas sigue entera")
+
+
+def prueba_video_de_la_nota():
+    print("Vídeo puesto en la nota")
+    datos, _ = g.leer_nota(os.path.join(RAIZ, "notas"), "PS5-AutoupdaterPM")
+    fijo = "https://www.youtube.com/watch?v=-AMV7ZAM4Ys"
+    comprobar(datos.get("video") == fijo, f"PS5-AutoupdaterPM: vídeo fijo en su nota ({datos.get('video')})")
+
+    def enlazar(guardado, video):
+        with tempfile.TemporaryDirectory() as t:
+            ruta = os.path.join(t, "enlaces.json")
+            with open(ruta, "w", encoding="utf-8") as f:
+                json.dump(guardado, f)
+            p = {"repo": "PS5-AutoupdaterPM", "slug": "ps5-autoupdaterpm", "video": video}
+            g.enlazar_videos({"usuario": U, "url": "https://cacharrearconjuan.github.io"}, [p], [], ruta)
+            return p["video"], p.get("video_titulo")
+    igual = {"ps5-autoupdaterpm": {"id": "-AMV7ZAM4Ys", "titulo": "Mi vídeo", "fecha": "2026-08-01"}}
+    otro = {"ps5-autoupdaterpm": {"id": "otroVIDEO01", "titulo": "Otro", "fecha": "2026-08-01"}}
+    comprobar(enlazar({}, fijo) == (fijo, None), "sin caché, el vídeo de la nota sigue")
+    comprobar(enlazar(igual, fijo) == (fijo, "Mi vídeo"), "con caché, el de la nota lleva además su título")
+    comprobar(enlazar(otro, fijo) == (fijo, None), "la nota manda y no coge el título de otro vídeo")
+    comprobar(enlazar(igual, None) == (fijo, "Mi vídeo"), "sin nota, el de la caché, como antes")
 
 
 def prueba_secciones():
@@ -1457,6 +1550,8 @@ if __name__ == "__main__":
     prueba_enlaces_guardados()
     prueba_videos_caidos()
     prueba_youtube()
+    prueba_orden_y_antiguos()
+    prueba_video_de_la_nota()
     prueba_secciones()
     prueba_seguridad_paginas()
     prueba_workflow()
