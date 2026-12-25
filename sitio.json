@@ -62,10 +62,6 @@
       }
     ]
   },
-  "ofertas": {
-    "datos": "/Ofertas/ofertas.json",
-    "pagina": "https://cacharrearconjuan.github.io/Ofertas/"
-  },
   "goatcounter": "",
   "catalogos": {
     "mis-payloads-ps5": "https://cacharrearconjuan.github.io/mis-payloads-ps5/payloads.json"
