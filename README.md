@@ -111,7 +111,7 @@ Cada archivo de la carpeta `guias/` es una página de la web, en `/guias/<nombre
 Cualquiera de estas tres:
 
 - Ponle el tema **`no-web`** en GitHub (**About → Topics**).
-- Añade su nombre a `"ocultar"` en `sitio.json`.
+- Añade su nombre a `"ocultar"` en `sitio.json`. Ahí están los de uso propio.
 - Crea su nota con `oculto: si`.
 
 Nunca salen los repositorios privados, los forks, los archivados ni este mismo.
