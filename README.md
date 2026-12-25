@@ -96,7 +96,7 @@ La portada enseña los últimos vídeos largos de [@CacharrearconJuan](https://w
 - Se leen de los feeds públicos de YouTube en cada pasada: no hace falta clave ni cuenta.
 - Cada canal va en `sitio.json`, en `"youtube"` → `"canales"`, con cuántos `largos`, `shorts` y `directos` salen. Con `0`, ese tipo no sale: solo se consulta para dejar su estado en el registro.
 - Si YouTube falla (error 5xx o no contesta), se repite a los 30 y a los 60 segundos (`--esperas-youtube`). Un 404 no se repite.
-- Si falla una lista, se busca, por este orden: en el feed del canal, en la copia que el workflow guarda en la caché de Actions (`--cache-youtube`) y en la que lleva la propia web publicada (`/videos/listas.json`). Las miniaturas que YouTube no da se cogen también de la web publicada.
+- Si falla una lista, se busca, por este orden: en el feed del canal, en la copia que el workflow guarda en la caché de Actions (`--cache-youtube`), en la que lleva la propia web publicada (`/videos/listas.json`) y en la del repositorio (`datos/listas-youtube.json`), que solo sirve si no queda ninguna otra y no hace falta tenerla al día. Las miniaturas que YouTube no da se cogen también de la web publicada.
 - En el registro del paso «Generar la web» hay una línea por feed, con el código de la respuesta y cuántas entradas trae.
 - Las miniaturas se copian dentro de la web: quien entra no carga nada de YouTube hasta que pulsa.
 

@@ -42,7 +42,7 @@ def comprobar(cond, texto):
 
 
 def generar(salida, datos="basico", ahora="2026-10-29", carpeta_datos=None, guias=None, enlaces=None, sitio=None, notas=None,
-            pc_datos=None, cache=None, registro=None, esperas=None):
+            pc_datos=None, cache=None, registro=None, esperas=None, respaldo=None):
     notas = notas or os.path.join(DATOS, "notas")
     args = ["--salida", salida, "--datos", carpeta_datos or os.path.join(DATOS, datos), "--ahora", ahora,
             "--guias", guias or os.path.join(DATOS, "guias"),
@@ -56,6 +56,8 @@ def generar(salida, datos="basico", ahora="2026-10-29", carpeta_datos=None, guia
         args += ["--cache-youtube", cache]
     if esperas is not None:
         args += ["--esperas-youtube", esperas]
+    if respaldo:
+        args += ["--respaldo-youtube", respaldo]
     with contextlib.redirect_stdout(registro or io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
         codigo = g.main(args)
     return codigo, err.getvalue()
@@ -843,6 +845,21 @@ def prueba_copia_publicada():
         for mala in ("<html>no es JSON", '{"listas": []}', "[]", '{"listas": {"x": [3]}}'):
             portada, _, err = pasada(dict(sin_yt, **{f"{web}/videos/listas.json": mala}))
             comprobar('id="videos"' not in portada and "copia de la web publicada" in err, f"copia publicada rota: avisa y sigue ({mala[:20]})")
+
+        # la copia del repositorio: la última de todas
+        repo = os.path.join(RAIZ, "datos", "listas-youtube.json")
+        portada, reg, _ = pasada(sin_yt, respaldo=repo)
+        del_repo = json.loads(leer(RAIZ, "datos/listas-youtube.json"))["listas"]
+        largos = [v["id"] for v in del_repo["UULF" + CANAL_A]]
+        comprobar(len(largos) >= 3 and re.findall(r'<li class="video">\s*<a href="https://www\.youtube\.com/watch\?v=([^"]+)"', portada) == largos[:6],
+                  f"copia del repositorio: con todo caído salen los últimos vídeos ({largos})")
+        comprobar("largos | copia del repositorio | " in reg and 'id="shorts"' in portada, "copia del repositorio: también los Shorts, y queda en el registro")
+        comprobar(g.limpiar_listas({"listas": del_repo}) == del_repo and all(set(v) == set(g.CAMPOS_VIDEO) for vs in del_repo.values() for v in vs),
+                  "copia del repositorio: datos completos y enlaces correctos")
+        portada, reg, _ = pasada(publicada, respaldo=repo)
+        comprobar("v=largoAAAAA1" in portada and largos[0] not in portada, "orden: antes la web publicada que la copia del repositorio")
+        portada, reg, _ = pasada(completas, respaldo=repo)
+        comprobar("copia del repositorio" not in reg and largos[0] not in portada, "con YouTube bien, la copia del repositorio ni se mira")
 
         # sin nada de nada
         portada, _, err = pasada(sin_yt)

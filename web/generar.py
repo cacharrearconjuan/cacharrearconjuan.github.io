@@ -808,7 +808,7 @@ def limpiar_listas(datos):
 
 
 def leer_cache_youtube(ruta):
-    """Las últimas listas buenas, de la caché del workflow. Si falta o está rota, vacía."""
+    """Las listas guardadas en un archivo (la caché del workflow o la copia del repositorio). Si falta o está rota, vacía."""
     if not ruta or not os.path.exists(ruta):
         return {}
     try:
@@ -853,11 +853,11 @@ def leer_miniatura(api, v, base=""):
     return None
 
 
-def leer_videos(api, sitio, ruta_cache=None, esperas=()):
+def leer_videos(api, sitio, ruta_cache=None, esperas=(), ruta_respaldo=None):
     """(vídeos de la portada por tipo, los largos del primer canal que los tiene, listas completas).
 
     De las descripciones de los largos sale qué vídeo es de qué proyecto. Cada lista se busca, por este orden,
-    en YouTube, en la caché del workflow y en la web publicada."""
+    en YouTube, en la caché del workflow, en la web publicada y en la copia que hay en el repositorio."""
     canales = canales_youtube(sitio)
     leidas = pedir_listas_youtube(api, canales, esperas)
     portada_yt = {t: [] for t in TIPOS_YT}
@@ -876,6 +876,9 @@ def leer_videos(api, sitio, ruta_cache=None, esperas=()):
                 publicadas = leer_listas_publicadas(api, sitio) if publicadas is None else publicadas
                 videos = publicadas.get(lista) or []
                 print(f"{marca} | copia de la web publicada | {len(videos)} entradas")
+            if not videos and ruta_respaldo:
+                videos = leer_cache_youtube(ruta_respaldo).get(lista) or []
+                print(f"{marca} | copia del repositorio | {len(videos)} entradas")
             listas[lista] = videos
             if tipo == "largos" and not todos:
                 todos = videos
@@ -1728,12 +1731,12 @@ def comprobar_pc(carpeta_datos):
 
 
 def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_enlaces=None, carpeta_pc_datos=None,
-            ruta_cache_youtube=None, esperas_youtube=()):
+            ruta_cache_youtube=None, esperas_youtube=(), ruta_respaldo_youtube=None):
     carpeta_pc_datos = carpeta_pc_datos or os.path.join(RAIZ, "datos-pc")
     comprobar_pc(carpeta_pc_datos)
     guias = preparar_guias(carpeta_guias or os.path.join(RAIZ, "guias"), ahora)
     proyectos = preparar_proyectos(api, sitio, carpeta_notas, ahora)
-    videos, todos, listas = leer_videos(api, sitio, ruta_cache_youtube, esperas_youtube)
+    videos, todos, listas = leer_videos(api, sitio, ruta_cache_youtube, esperas_youtube, ruta_respaldo_youtube)
     sitio = dict(sitio, _hay_guias=bool(guias), _hay_videos=bool(videos["largos"]), _hay_shorts=bool(videos["shorts"]))
     enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias)
     if os.path.exists(salida):
@@ -1801,6 +1804,8 @@ def main(argv=None):
     ap.add_argument("--enlaces", default=os.path.join(RAIZ, "datos", "videos-proyectos.json"),
                     help="dónde se guarda qué vídeo es de qué proyecto")
     ap.add_argument("--cache-youtube", help="copia de las últimas listas de vídeos buenas, para cuando YouTube no responde")
+    ap.add_argument("--respaldo-youtube", help="copia de las listas que va en el repositorio, por si no queda otra "
+                    "(por defecto, datos/listas-youtube.json; con --datos, ninguna)")
     ap.add_argument("--esperas-youtube", help="segundos antes de repetir los feeds que fallan, separados por comas "
                     f"(por defecto, {','.join(map(str, ESPERAS_YT))}; con --datos, ninguno)")
     ap.add_argument("--datos", help="carpeta con respuestas guardadas (pruebas)")
@@ -1815,10 +1820,11 @@ def main(argv=None):
         esperas = () if a.datos else ESPERAS_YT
     else:
         esperas = tuple(int(x) for x in a.esperas_youtube.split(",") if x.strip())
+    respaldo = a.respaldo_youtube or (None if a.datos else os.path.join(RAIZ, "datos", "listas-youtube.json"))
     ahora = dt.datetime.now(ZONA) if not a.ahora else dt.datetime.fromisoformat(a.ahora).replace(tzinfo=ZONA)
     try:
         proyectos, guias, huella = generar(api, sitio, a.salida, a.notas, ahora, a.guias, a.enlaces, a.pc_datos,
-                                            a.cache_youtube, esperas)
+                                            a.cache_youtube, esperas, respaldo)
     except ErrorWeb as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
