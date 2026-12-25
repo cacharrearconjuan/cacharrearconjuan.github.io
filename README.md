@@ -2,7 +2,7 @@
 
 La web que reúne los proyectos públicos de GitHub: una página por proyecto, una página de descargas, los enlaces a los canales y la herramienta **«¿Qué le va a mi PC?»**.
 
-**Se hace sola.** Cada hora lee los repositorios públicos de la cuenta y sus releases. Si hay un repositorio nuevo, le crea su página; si hay una versión nueva, actualiza las descargas. No hay que tocar nada.
+**Se hace sola.** Cada hora lee los repositorios públicos de la cuenta y sus releases. Si un repositorio publica su primera versión, le crea su página; si hay una versión nueva, actualiza las descargas. No hay que tocar nada.
 
 ## Ponerla en marcha (una sola vez)
 
@@ -13,22 +13,32 @@ La web que reúne los proyectos públicos de GitHub: una página por proyecto, u
 
 La página de `mis-payloads-ps5` sigue donde estaba (`cacharrearconjuan.github.io/mis-payloads-ps5/payloads.json`): la web nueva usa otras rutas y no la pisa.
 
-## Buscador de vuelos (`/vuelos/`)
-
-La carpeta `vuelos/` es una página aparte: **<https://cacharrearconjuan.github.io/vuelos/>**. No sale en el menú ni en el mapa del sitio y los buscadores no la indexan. El generador la copia tal cual (`copiar_vuelos` en `web/generar.py`).
-
-La página no busca por sí misma: con una llave (token) de GitHub que se guarda en el móvil, lanza la búsqueda en el repositorio privado `Vuelos` (GitHub Actions) y lee allí el resultado. El código del buscador y los resultados se quedan en ese repositorio privado.
-
 ## Cómo se actualiza
 
 | Cuándo | Qué hace |
 |---|---|
-| Cada hora | Mira GitHub. Si algo ha cambiado, publica la web nueva; si no, no publica nada. |
+| Cada hora (GitHub se salta muchas pasadas) | Mira GitHub y YouTube. Si algo ha cambiado, publica la web nueva; si no, no publica nada. |
 | Una vez al día (en la primera pasada) | Baja las piezas nuevas de BuildCores para «¿Qué le va a mi PC?». |
 | Al subir un cambio a este repositorio | Publica siempre. |
-| **Actions → Web → Run workflow** | Publica en el momento, sin esperar a la hora. |
+| **Actions → Web → Run workflow** | Lo mismo que cada hora, pero en el momento. |
+| Desde fuera, con cron-job.org | Lo mismo. Ver «Lanzarla desde cron-job.org». |
 
 Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no publica y la web se queda como estaba.
+
+**Freno de vídeos:** si la web nueva sale sin ningún vídeo y la publicada tiene, no se publica y queda un aviso en la pasada. Solo se publica así al subir un cambio al repositorio o con **Run workflow** marcando **forzar_sin_videos**, que además publica aunque no haya cambios.
+
+Después de publicar, el trabajo **comprobar** abre las páginas que no pueden faltar y los enlaces propios de la portada. Si algo no contesta, la pasada sale en rojo (la web ya está publicada: es un aviso para mirarlo).
+
+### Lanzarla desde cron-job.org
+
+1. En GitHub, **Settings → Developer settings → Fine-grained tokens**, crea un token solo para este repositorio, con **Actions: Read and write** y nada más.
+2. En cron-job.org, crea un trabajo cada hora:
+   - **URL:** `https://api.github.com/repos/cacharrearconjuan/cacharrearconjuan.github.io/actions/workflows/web.yml/dispatches`
+   - **Método:** `POST`
+   - **Cabeceras:** `Authorization: Bearer <el token>`, `Accept: application/vnd.github+json` y `Content-Type: application/json`
+   - **Cuerpo:** `{"ref":"main"}`
+
+El token va solo en cron-job.org: nunca en este repositorio.
 
 > GitHub apaga las tareas programadas de un repositorio público cuando pasa **60 días sin actividad** en él, y avisa por correo. Si ocurre, entra en **Actions → Web → Enable workflow**. Cualquier commit cuenta como actividad.
 
@@ -37,7 +47,7 @@ Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no pub
 - **Título:** el primer encabezado `#` del README. Si no hay, el nombre del repositorio arreglado (`mis-payloads-ps5` → «Mis payloads PS5»).
 - **Resumen:** la descripción del repositorio (el apartado **About** de GitHub). Si está vacía, el primer párrafo del README.
 - **Texto:** el README entero, con sus enlaces e imágenes arreglados para que funcionen fuera de GitHub.
-- **Descarga:** los archivos de la última release. Si solo hay betas, la beta, marcada. Los borradores no salen nunca. Sin releases, el zip del código.
+- **Descarga:** los archivos de la última release. Si solo hay betas, la beta, marcada. Los borradores no salen nunca. Sin releases, el zip del código (si su nota pide que salga).
 - **Novedades:** las notas de la última release.
 - **Descargas:** cuántas veces se han bajado los archivos de sus releases (sin contar los `.txt` de sumas ni las firmas).
 - **Vídeo:** si en la descripción de un vídeo del canal pones el enlace al repositorio (`github.com/cacharrearconjuan/<repo>`) o a su página en la web, sale solo el botón «Ver el vídeo» con su título. Con las guías pasa lo mismo: basta con enlazar su página (`cacharrearconjuan.github.io/guias/<nombre>/`). Si hay varios, el más nuevo. Los vídeos ocultos o privados no cuentan: sale cuando el vídeo es público. Lo que se ve se guarda en `datos/videos-proyectos.json` y en la caché de Actions, porque YouTube solo enseña los últimos 15 vídeos. El `video:` de una nota o de una guía manda sobre esto.
@@ -45,7 +55,7 @@ Antes de publicar pasa las pruebas. Si GitHub falla o una prueba no pasa, no pub
 
 Los proyectos salen del más nuevo al más antiguo, salvo los que fijan su `orden`.
 
-En la portada van repartidos en dos sitios: **Descargas destacadas** (los que tienen versiones o un catálogo) y, al final y en pequeño, **Detrás del canal** (los demás). Se reparten solos; para decidirlo a mano, `seccion:` en su nota.
+Salen solos los que tienen una versión publicada o un catálogo, en **Descargas destacadas**. Un repositorio sin nada de eso **no sale** en la web, ni en la portada ni con página propia, salvo que su nota lo pida con `seccion: detras` (sale en **Detrás del canal**, al final y en pequeño) o `seccion: descargas`.
 
 ## Notas: añadir o cambiar cosas de un proyecto
 
@@ -73,7 +83,7 @@ Texto en Markdown que sale antes del README.
 | `descarga` | Añade un botón de descarga más. Se puede repetir. Formato: `Texto \| dirección`. |
 | `catalogo` | Dirección de un `payloads.json` de Payload Manager: enseña la lista de payloads. También se puede poner en `sitio.json`, en `"catalogos"`. |
 | `orden` | Fija el proyecto arriba: `1` va antes que `2`, y los dos antes que los que no tienen orden. |
-| `seccion` | En qué parte de la portada sale: `descargas` o `detras`. Sin ella, se decide solo. |
+| `seccion` | En qué parte de la portada sale: `descargas` o `detras`. Un proyecto sin versiones ni catálogo solo sale si la lleva. |
 | `sistema` | Dónde funciona (`Windows 10, Windows 11`). Solo lo ven los buscadores. |
 | `oculto` | Con `si`, el proyecto no sale en la web. |
 
@@ -85,17 +95,10 @@ La portada enseña los últimos vídeos largos de [@CacharrearconJuan](https://w
 
 - Se leen de los feeds públicos de YouTube en cada pasada: no hace falta clave ni cuenta.
 - Cada canal va en `sitio.json`, en `"youtube"` → `"canales"`, con cuántos `largos`, `shorts` y `directos` salen. Con `0`, ese tipo no sale: solo se consulta para dejar su estado en el registro.
-- Si falla una lista, se saca del feed del canal; si también falla, se usa la última copia buena, que el workflow guarda en la caché de Actions (`--cache-youtube`). Así la web no se queda sin vídeos.
+- Si YouTube falla (error 5xx o no contesta), se repite a los 30 y a los 60 segundos (`--esperas-youtube`). Un 404 no se repite.
+- Si falla una lista, se busca, por este orden: en el feed del canal, en la copia que el workflow guarda en la caché de Actions (`--cache-youtube`) y en la que lleva la propia web publicada (`/videos/listas.json`). Las miniaturas que YouTube no da se cogen también de la web publicada.
 - En el registro del paso «Generar la web» hay una línea por feed, con el código de la respuesta y cuántas entradas trae.
 - Las miniaturas se copian dentro de la web: quien entra no carga nada de YouTube hasta que pulsa.
-
-## Ofertas
-
-La sección «Ofertas destacadas» enseña las 6 últimas del [Radar de chollos](https://cacharrearconjuan.github.io/Ofertas/). Las trae `plantilla/ofertas.js` en el navegador al acercarse a la sección, así que la web no se publica cada vez que cambian. Si no se pueden leer, queda el botón «Ver todas las ofertas».
-
-- Se configura en `sitio.json`, en `"ofertas"`. Para quitar la sección, borra ese apartado.
-- Lleva el aviso del programa de Afiliados de Amazon: no se puede quitar mientras haya enlaces de afiliado.
-- **Nunca en `/pc/`**: sus datos son de uso no comercial (las pruebas lo comprueban).
 
 ## Guías
 
@@ -167,10 +170,11 @@ En `https://cacharrearconjuan.github.io/feed.xml` hay un feed Atom con cada proy
 
 - `web/generar.py` hace la web. Solo usa Python 3.11 o superior y lo que trae `web/vendor` ([markdown-it-py](https://github.com/executablebooks/markdown-it-py) y mdurl, licencia MIT): no instala nada.
 - `web/datos_pc.py` prepara las piezas de «¿Qué le va a mi PC?» desde una copia de BuildCores OpenDB: `python3 web/datos_pc.py --opendb <carpeta> --salida datos-pc`. La página está en `pc/` (`logica.js` hace las comprobaciones; `app.js`, la página; `reglas.json`, las reglas).
-- Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad) y las de las ofertas (`node tests/probar_ofertas.js`).
+- Probar en el PC: `python3 tests/probar.py`. Usa respuestas de GitHub guardadas en `tests/datos/` y las guías de prueba de `tests/datos/guias/`; también comprueba que las guías de `guias/` se generan, convierte una copia de prueba de BuildCores (`tests/datos/opendb/`) y, si hay Node, pasa las pruebas de la lógica del PC (`node tests/probar_pc.js`, con las reglas de verdad).
+- `web/decidir.py` decide si se publica (sin cambios, freno de vídeos) y `web/repasar.py` repasa la web ya publicada. Los usa el workflow.
 - Ver la web en el PC sin GitHub: `python3 web/generar.py --salida _site --datos tests/datos/basico --enlaces _enlaces-prueba.json` y abrir `_site` con `python3 -m http.server -d _site`.
-- `plantilla/` se copia tal cual: estilo, iconos, imágenes para compartir, fuentes, `ui.js` (botones de copiar y filtro de Shorts) y `ofertas.js`.
-- Todas las páginas llevan una política de seguridad (CSP) que solo deja cargar scripts y estilos de la propia web: nada de `<script>` ni `style=` dentro del HTML. `/vuelos/` tiene la suya.
+- `plantilla/` se copia tal cual: estilo, iconos, imágenes para compartir, fuentes y `ui.js` (botones de copiar y filtro de Shorts).
+- Todas las páginas llevan una política de seguridad (CSP) que solo deja cargar scripts y estilos de la propia web: nada de `<script>` ni `style=` dentro del HTML.
 - El workflow «Web» solo lee el repositorio: los vídeos ya enlazados (`datos/videos-proyectos.json`) se guardan en la caché de Actions.
 - Fuentes: Bricolage Grotesque y Atkinson Hyperlegible Next, con licencia SIL OFL (en `plantilla/fuentes/`), en WOFF2. Bricolage va con el tamaño óptico fijado en 96 para que pese la mitad. Van dentro de la web: no se cargan de Google ni de ningún otro sitio.
 - Las acciones del workflow van fijadas por commit: checkout v7.0.1, cache/restore y cache/save v5.1.0, upload-pages-artifact v5.0.1 y deploy-pages v5.0.1.

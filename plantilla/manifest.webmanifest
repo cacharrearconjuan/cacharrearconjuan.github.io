@@ -1,7 +1,7 @@
 {
   "name": "Cacharrear con Juan",
   "short_name": "Cacharrear",
-  "description": "Vídeos, descargas, ofertas y guías del canal Cacharrear con Juan.",
+  "description": "Vídeos, descargas y guías del canal Cacharrear con Juan.",
   "lang": "es-ES",
   "start_url": "./",
   "scope": "./",

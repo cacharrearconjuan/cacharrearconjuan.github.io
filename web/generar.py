@@ -27,6 +27,7 @@ import posixpath
 import re
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -129,6 +130,7 @@ class ApiFalsa:
             with open(ruta_urls, encoding="utf-8") as f:
                 self.urls = json.load(f)
         self.pedidas = []
+        self.urls_pedidas = []
 
     def api(self, ruta):
         self.pedidas.append(ruta)
@@ -142,9 +144,12 @@ class ApiFalsa:
         return r
 
     def estado(self, url):
+        self.urls_pedidas.append(url)
         if url not in self.urls:
             raise ErrorWeb(f"{url} no responde")
         v = self.urls[url]
+        if isinstance(v, dict) and "__serie" in v:  # una respuesta distinta cada vez; la última se repite
+            v = v["__serie"].pop(0) if len(v["__serie"]) > 1 else v["__serie"][0]
         if isinstance(v, str) and v.startswith("base64:"):
             return 200, base64.b64decode(v[7:])
         if isinstance(v, dict) and "__estado" in v:
@@ -553,15 +558,16 @@ def ultimo_analisis(api, usuario, nombre):
 
 
 def seccion_proyecto(nota, tiene_descarga, nombre=""):
-    """Dónde va en la portada: lo que diga «seccion:» en su nota; si no, con versión o catálogo va a
-    Descargas, y el resto, a Detrás del canal."""
+    """Dónde va en la portada: lo que diga «seccion:» en su nota; si no, con versión o catálogo va a Descargas.
+
+    Sin nada que descargar y sin que su nota lo pida, None: el repositorio no sale en la web."""
     pedida = str(nota.get("seccion") or "").strip().lower().replace("á", "a")
     if pedida in ("descargas", "detras"):
         return pedida
     if pedida:
         print(f"Aviso: la nota de {nombre} pide la sección «{nota['seccion']}», que no existe (vale descargas o detras)",
               file=sys.stderr)
-    return "descargas" if tiene_descarga else "detras"
+    return "descargas" if tiene_descarga else None
 
 
 def preparar_proyectos(api, sitio, carpeta_notas, ahora):
@@ -577,6 +583,13 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
         nota, cuerpo_nota = leer_nota(carpeta_notas, nombre)
         if si(nota.get("oculto", "no")):
             continue
+        releases = api.api(f"/repos/{usuario}/{nombre}/releases?per_page=20") or []
+        release = elegir_release(releases)
+        url_catalogo = nota.get("catalogo") or (sitio.get("catalogos") or {}).get(nombre)
+        seccion = seccion_proyecto(nota, bool(release or url_catalogo or nota.get("descarga")), nombre)
+        if not seccion:
+            print(f"- {nombre}: no sale (sin versiones, y ninguna nota lo pide)")
+            continue
         rama = repo.get("default_branch") or "main"
         readme, carpeta_doc = leer_readme(api, usuario, nombre)
         arreglar = hacer_arreglar_url(usuario, nombre, rama, carpeta_doc)
@@ -588,8 +601,6 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
                 cuerpo_nota, hacer_arreglar_url(usuario, nombre, rama, ""), usados=ids)
             titulo_readme = titulo_readme or titulo_nota
             parrafo = parrafo or parrafo_nota
-        releases = api.api(f"/repos/{usuario}/{nombre}/releases?per_page=20") or []
-        release = elegir_release(releases)
         descargas = sum(a.get("download_count") or 0 for r in releases if not r.get("draft")
                         for a in (r.get("assets") or []) if not es_archivo_auxiliar(a.get("name", "")))
         datos_release = None
@@ -610,7 +621,6 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
                     for a in sorted(release.get("assets") or [], key=lambda a: a["name"].lower())
                 ],
             }
-        url_catalogo = nota.get("catalogo") or (sitio.get("catalogos") or {}).get(nombre)
         catalogo = leer_catalogo(api, url_catalogo) if url_catalogo else None
         if catalogo:
             catalogo["analizado"] = ultimo_analisis(api, usuario, nombre)
@@ -627,7 +637,7 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
             "actualizado": repo.get("pushed_at") or repo.get("updated_at"),
             "nuevo": dias < int(sitio.get("dias_nuevo", 14)),
             "orden": int(nota["orden"]) if str(nota.get("orden", "")).lstrip("-").isdigit() else 1000,
-            "seccion": seccion_proyecto(nota, bool(datos_release or url_catalogo or nota.get("descarga")), nombre),
+            "seccion": seccion,
             "sistema": nota.get("sistema"),
             "video": nota.get("video"),
             "extra_descargas": nota.get("descarga", []),
@@ -682,125 +692,205 @@ def canales_youtube(sitio):
     return canales
 
 
-def leer_feed_youtube(cuerpo, tipo, canal, mezclado=False):
-    """Entradas de un feed como (vídeos del tipo pedido, total de entradas).
+def leer_feed_youtube(cuerpo):
+    """Todas las entradas de un feed, de lo más nuevo a lo más viejo."""
+    entradas = []
+    for e in ET.fromstring(cuerpo).findall("a:entry", NS_YT):
+        enlace = e.find("a:link", NS_YT)
+        titulo = e.findtext("media:group/media:title", default="", namespaces=NS_YT) or e.findtext("a:title", default="", namespaces=NS_YT)
+        entradas.append({"id": (e.findtext("yt:videoId", default="", namespaces=NS_YT) or "").strip(),
+                         "short": "/shorts/" in (enlace.get("href", "") if enlace is not None else ""),
+                         "titulo": titulo.strip(), "publicado": e.findtext("a:published", default="", namespaces=NS_YT),
+                         "descripcion": e.findtext("media:group/media:description", default="", namespaces=NS_YT) or ""})
+    entradas.sort(key=lambda v: v["publicado"], reverse=True)
+    return entradas
+
+
+def videos_de(entradas, tipo, canal, mezclado=False):
+    """Los vídeos de un tipo que hay en un feed.
 
     Los Shorts solo se descartan al pedir largos. «mezclado» es el feed del canal, que lo trae todo junto:
     ahí se separan por /shorts/ en el enlace."""
-    entradas = ET.fromstring(cuerpo).findall("a:entry", NS_YT)
-    videos = []
-    for e in entradas:
-        vid = (e.findtext("yt:videoId", default="", namespaces=NS_YT) or "").strip()
-        enlace = e.find("a:link", NS_YT)
-        es_short = "/shorts/" in (enlace.get("href", "") if enlace is not None else "")
-        if not RE_VIDEO.match(vid) or es_short and tipo == "largos":
-            continue
-        if mezclado and es_short != (tipo == "shorts"):
-            continue
-        titulo = e.findtext("media:group/media:title", default="", namespaces=NS_YT) or e.findtext("a:title", default="", namespaces=NS_YT)
-        videos.append({"id": vid, "titulo": titulo.strip(), "enlace": enlace_video(vid, tipo),
-                       "publicado": e.findtext("a:published", default="", namespaces=NS_YT), "canal": canal, "tipo": tipo,
-                       "descripcion": e.findtext("media:group/media:description", default="", namespaces=NS_YT) or ""})
-    videos.sort(key=lambda v: v["publicado"], reverse=True)
-    return videos, len(entradas)
+    return [{"id": e["id"], "titulo": e["titulo"], "enlace": enlace_video(e["id"], tipo), "publicado": e["publicado"],
+             "canal": canal, "tipo": tipo, "descripcion": e["descripcion"]}
+            for e in entradas
+            if RE_VIDEO.match(e["id"]) and not (e["short"] and tipo == "largos")
+            and not (mezclado and e["short"] != (tipo == "shorts"))]
 
 
-def leer_cache_youtube(ruta):
-    """Las últimas listas buenas: {id de la lista: [vídeos]}. Si falta o está rota, vacía."""
-    if not ruta or not os.path.exists(ruta):
-        return {}
+class FeedsYouTube:
+    """Pide los feeds por tandas: en cada una, cada dirección como mucho una vez.
+
+    Lo que contesta 5xx o no contesta se puede repetir en la tanda siguiente; lo demás (también un 404) ya no."""
+
+    def __init__(self, api):
+        self.api = api
+        self.tanda = 1
+        self.leidos = {}     # dirección -> entradas (None: ha fallado, pero se puede repetir)
+        self.de_esta = set()
+
+    def siguiente_tanda(self):
+        self.tanda += 1
+        self.de_esta.clear()
+
+    def repetible(self, url):
+        return url in self.leidos and self.leidos[url] is None
+
+    def pedir(self, url, marca):
+        """Las entradas de un feed; si ha fallado, ninguna."""
+        if self.leidos.get(url) is not None or url in self.de_esta:
+            return self.leidos.get(url) or []
+        self.de_esta.add(url)
+        entradas = None
+        try:
+            estado, cuerpo = self.api.estado(url)
+        except ErrorWeb as e:
+            print(f"Aviso: no se ha podido leer {url}: {e}", file=sys.stderr)
+            respuesta = "sin respuesta"
+        else:
+            respuesta = f"HTTP {estado}"
+            if estado < 500:
+                entradas = []
+            if estado == 200:
+                try:
+                    entradas = leer_feed_youtube(cuerpo)
+                except ET.ParseError as e:
+                    print(f"Aviso: no se entiende {url}: {e}", file=sys.stderr)
+        self.leidos[url] = entradas
+        vez = f" | intento {self.tanda}" if self.tanda > 1 else ""
+        print(f"YouTube | {marca} | {respuesta} | {len(entradas or [])} entradas{vez}")
+        return entradas or []
+
+
+ESPERAS_YT = (30, 60)  # segundos antes de la segunda y la tercera tanda
+
+
+def pedir_listas_youtube(api, canales, esperas=(), dormir=time.sleep):
+    """{(canal, tipo): vídeos} con lo que contesta YouTube: la lista de cada tipo y, si falla, el feed del canal."""
+    feeds = FeedsYouTube(api)
     listas = {}
-    try:
-        with open(ruta, encoding="utf-8") as f:
-            guardadas = json.load(f)["listas"]
-        for lista, videos in guardadas.items():
-            limpios = []
-            for v in videos:
-                if v.get("tipo") in TIPOS_YT and RE_VIDEO.match(str(v.get("id") or "")) and fecha_segura(v.get("publicado")):
-                    limpio = {k: str(v.get(k) or "") for k in CAMPOS_VIDEO}
-                    limpio["enlace"] = enlace_video(limpio["id"], limpio["tipo"])
-                    limpios.append(limpio)
-            listas[lista] = limpios
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        print(f"Aviso: no se entiende la copia de los vídeos {ruta}: {e}", file=sys.stderr)
-        return {}
+    for espera in (None, *esperas):
+        if espera is not None:
+            feeds.siguiente_tanda()
+            print(f"YouTube | se repite lo que ha fallado (espera de {espera} s)")
+            dormir(espera)
+        for c in canales:
+            for tipo, cuantos in c["tipos"].items():
+                clave = (c["id"], tipo)
+                if listas.get(clave):
+                    continue
+                lista = TIPOS_YT[tipo] + c["id"][2:]
+                videos = videos_de(feeds.pedir(f"{FEED_YT}?playlist_id={lista}", f"{c['nombre']} | {tipo} | {lista}"), tipo, c["nombre"])
+                if not videos and cuantos:  # lo que no sale en la portada solo se consulta
+                    videos = videos_de(feeds.pedir(f"{FEED_YT}?channel_id={c['id']}", f"{c['nombre']} | todo el canal | {c['id']}"),
+                                       tipo, c["nombre"], mezclado=True)
+                listas[clave] = videos
+        # se repite solo si falta una lista de la portada y algo de lo suyo puede contestar mejor
+        if not any(cuantos and not listas[(c["id"], tipo)] and (
+                feeds.repetible(f"{FEED_YT}?playlist_id={TIPOS_YT[tipo]}{c['id'][2:]}") or feeds.repetible(f"{FEED_YT}?channel_id={c['id']}"))
+                for c in canales for tipo, cuantos in c["tipos"].items()):
+            break
     return listas
 
 
-def guardar_cache_youtube(ruta, listas):
-    """Solo datos que no cambian de una pasada a otra (ni visitas ni horas de lectura)."""
+def limpiar_listas(datos):
+    """Comprueba una copia de las listas antes de usarla: {id de la lista: [vídeos]}."""
+    listas = {}
+    for lista, videos in datos["listas"].items():
+        limpios = []
+        for v in videos:
+            if v.get("tipo") in TIPOS_YT and RE_VIDEO.match(str(v.get("id") or "")) and fecha_segura(v.get("publicado")):
+                limpio = {k: str(v.get(k) or "") for k in CAMPOS_VIDEO}
+                limpio["enlace"] = enlace_video(limpio["id"], limpio["tipo"])
+                limpios.append(limpio)
+        listas[lista] = limpios
+    return listas
+
+
+def leer_cache_youtube(ruta):
+    """Las últimas listas buenas, de la caché del workflow. Si falta o está rota, vacía."""
+    if not ruta or not os.path.exists(ruta):
+        return {}
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            return limpiar_listas(json.load(f))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"Aviso: no se entiende la copia de los vídeos {ruta}: {e}", file=sys.stderr)
+        return {}
+
+
+def leer_listas_publicadas(api, sitio):
+    """Las listas que lleva la web que está publicada ahora mismo (videos/listas.json)."""
+    url = sitio["url"].rstrip("/") + "/" + LISTAS_WEB
+    try:
+        return limpiar_listas(json.loads(api.url(url)))
+    except (ErrorWeb, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"Aviso: no se ha podido leer la copia de la web publicada: {e}", file=sys.stderr)
+        return {}
+
+
+LISTAS_WEB = "videos/listas.json"
+
+
+def texto_listas(listas):
+    """Las listas para guardar: solo datos que no cambian de una pasada a otra (ni visitas ni horas de lectura)."""
     limpias = {k: [{c: v[c] for c in CAMPOS_VIDEO} for v in videos] for k, videos in listas.items() if videos}
-    os.makedirs(os.path.dirname(os.path.abspath(ruta)), exist_ok=True)
-    with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"listas": limpias}, f, ensure_ascii=False, indent=1, sort_keys=True)
-        f.write("\n")
+    return json.dumps({"listas": limpias}, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
 
 
-def leer_lista_youtube(api, canal, tipo, cache):
-    """Una lista de un canal: su feed; si falla, el feed del canal; y si también falla, la última copia buena."""
-    lista = TIPOS_YT[tipo] + canal["id"][2:]
-    vias = [(lista, f"{FEED_YT}?playlist_id={lista}", False)]
-    if canal["tipos"][tipo]:  # lo que no sale en la portada solo se consulta
-        vias.append((canal["id"], f"{FEED_YT}?channel_id={canal['id']}", True))
-    for nombre, url, mezclado in vias:
-        marca = f"YouTube | {canal['nombre']} | {tipo} | {nombre}"
+def leer_miniatura(api, v, base=""):
+    """La miniatura de un vídeo. En los Shorts, la grande: se recorta en vertical y así se ve nítida.
+    Si YouTube no la da, la que ya tiene la web publicada."""
+    urls = [f"https://i.ytimg.com/vi/{v['id']}/{n}.jpg"
+            for n in (("hqdefault", "mqdefault") if v["tipo"] == "shorts" else ("mqdefault",))]
+    if base:
+        urls.append(f"{base.rstrip('/')}/videos/{v['id']}.jpg")
+    for url in urls:
         try:
-            estado, cuerpo = api.estado(url)
-        except ErrorWeb as e:
-            print(f"{marca} | sin respuesta | 0 entradas")
-            print(f"Aviso: no se ha podido leer {url}: {e}", file=sys.stderr)
-            continue
-        videos, total = [], 0
-        if estado == 200:
-            try:
-                videos, total = leer_feed_youtube(cuerpo, tipo, canal["nombre"], mezclado)
-            except ET.ParseError as e:
-                print(f"Aviso: no se entiende {url}: {e}", file=sys.stderr)
-        elif canal["tipos"][tipo]:
-            print(f"Aviso: no se ha podido leer {url}: respondió {estado}", file=sys.stderr)
-        detalle = f" ({len(videos)} de {tipo})" if mezclado else ""
-        print(f"{marca} | HTTP {estado} | {total} entradas{detalle}")
-        if videos:
-            return videos
-    if not canal["tipos"][tipo]:
-        return []
-    guardados = cache.get(lista) or []
-    print(f"YouTube | {canal['nombre']} | {tipo} | copia guardada | {len(guardados)} entradas")
-    return guardados
-
-
-def leer_miniatura(api, v):
-    """La miniatura de un vídeo. En los Shorts, la grande: se recorta en vertical y así se ve nítida."""
-    for nombre in (("hqdefault", "mqdefault") if v["tipo"] == "shorts" else ("mqdefault",)):
-        try:
-            return api.url(f"https://i.ytimg.com/vi/{v['id']}/{nombre}.jpg")
+            return api.url(url)
         except Exception as e:
-            print(f"Aviso: sin miniatura {nombre} para {v['id']}: {e}", file=sys.stderr)
+            print(f"Aviso: sin miniatura para {v['id']}: {e}", file=sys.stderr)
     return None
 
 
-def leer_videos(api, sitio, ruta_cache=None):
-    """Los vídeos de la portada, por tipo, y todos los largos leídos del primer canal que los tiene
-    (de sus descripciones sale qué vídeo es de qué proyecto)."""
-    cache = leer_cache_youtube(ruta_cache)
+def leer_videos(api, sitio, ruta_cache=None, esperas=()):
+    """(vídeos de la portada por tipo, los largos del primer canal que los tiene, listas completas).
+
+    De las descripciones de los largos sale qué vídeo es de qué proyecto. Cada lista se busca, por este orden,
+    en YouTube, en la caché del workflow y en la web publicada."""
+    canales = canales_youtube(sitio)
+    leidas = pedir_listas_youtube(api, canales, esperas)
     portada_yt = {t: [] for t in TIPOS_YT}
-    todos, listas = [], {}
-    for canal in canales_youtube(sitio):
+    todos, listas, cache, publicadas = [], {}, None, None
+    for canal in canales:
         for tipo, cuantos in canal["tipos"].items():
-            videos = leer_lista_youtube(api, canal, tipo, cache)
             if not cuantos:
                 continue
-            listas[TIPOS_YT[tipo] + canal["id"][2:]] = videos
+            lista, marca = TIPOS_YT[tipo] + canal["id"][2:], f"YouTube | {canal['nombre']} | {tipo}"
+            videos = leidas[(canal["id"], tipo)]
+            if not videos:
+                cache = leer_cache_youtube(ruta_cache) if cache is None else cache
+                videos = cache.get(lista) or []
+                print(f"{marca} | copia de la caché | {len(videos)} entradas")
+            if not videos:
+                publicadas = leer_listas_publicadas(api, sitio) if publicadas is None else publicadas
+                videos = publicadas.get(lista) or []
+                print(f"{marca} | copia de la web publicada | {len(videos)} entradas")
+            listas[lista] = videos
             if tipo == "largos" and not todos:
                 todos = videos
             portada_yt[tipo] += videos[:cuantos]
+    if listas and not any(listas.values()):
+        print("Aviso: la web sale sin vídeos: YouTube no contesta y no hay ninguna copia", file=sys.stderr)
     if ruta_cache:
-        guardar_cache_youtube(ruta_cache, listas)
+        os.makedirs(os.path.dirname(os.path.abspath(ruta_cache)), exist_ok=True)
+        with open(ruta_cache, "w", encoding="utf-8", newline="\n") as f:
+            f.write(texto_listas(listas))
     for videos in portada_yt.values():
         videos.sort(key=lambda v: fecha_local(v["publicado"]) or fecha_local("1970-01-01"), reverse=True)
         for v in videos:
-            v["miniatura"] = leer_miniatura(api, v)
-    return portada_yt, todos
+            v["miniatura"] = leer_miniatura(api, v, sitio["url"])
+    return portada_yt, todos, listas
 
 
 def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
@@ -1045,7 +1135,7 @@ def version_archivo(nombre):
 
 
 def politica_csp(sitio):
-    """Qué puede cargar una página: solo lo de la propia web, más imágenes de fuera (README y ofertas).
+    """Qué puede cargar una página: solo lo de la propia web, más imágenes de fuera (las de los README).
 
     Sin scripts dentro de la página: todos van en su archivo."""
     guiones, conexiones = "'self'", "'self'"
@@ -1082,11 +1172,10 @@ def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None,
         pre = "../" * nivel
     base = sitio["url"].rstrip("/")
     url = base + "/" + ruta
-    # el menú solo lleva lo que hay; en /pc/, nada de ofertas (sus datos son de uso no comercial)
+    # el menú solo lleva lo que hay
     nav = [("videos", "Vídeos", f"{pre}#videos", sitio.get("_hay_videos")),
            ("shorts", "Shorts", f"{pre}#shorts", sitio.get("_hay_shorts")),
            ("descargas", "Descargas", f"{pre}descargas/", True),
-           ("ofertas", "Ofertas", f"{pre}#ofertas", sitio.get("ofertas") and not ruta.startswith("pc/")),
            ("guias", "Guías", f"{pre}#guias", sitio.get("_hay_guias")),
            ("canales", "Canales", f"{pre}#canales", True)]
     marca_actual = ' aria-current="page"'
@@ -1149,7 +1238,6 @@ def pagina(sitio, titulo, descripcion, cuerpo, nivel, ruta, actual="", pre=None,
     <a href="{pre}privacidad/">Privacidad</a>.</p>
     <p class="pie-canales">{enlaces_canales(sitio, clase="")}</p>
   </div>
-  <div class="ancho"><p class="pie-vuelos"><a href="{pre}vuelos/">Vuelos</a></p></div>
 </footer>
 {scripts}
 </body>
@@ -1241,26 +1329,6 @@ def fila_proyecto(p, pre):
 </li>"""
 
 
-AVISO_AFILIADO = ("En calidad de Afiliado de Amazon, obtengo ingresos por las compras adscritas que cumplen "
-                  "los requisitos aplicables.")
-
-
-def bloque_ofertas(sitio):
-    """Hueco de las ofertas: las trae ofertas.js en el navegador, así no hay que publicar la web cada vez que cambian."""
-    cfg = sitio.get("ofertas") or {}
-    pagina_ofertas = url_segura(cfg.get("pagina"))
-    if not pagina_ofertas or not str(cfg.get("datos") or "").startswith("/"):
-        return ""
-    return f"""<section class="ancho seccion" id="ofertas" aria-labelledby="t-ofertas" data-ofertas="{esc(cfg['datos'])}">
-  {cabeza_seccion("ofertas", "Ofertas destacadas")}
-  <p class="ofertas-estado" role="status" hidden></p>
-  <ul class="ofertas" role="list" hidden></ul>
-  <p class="ofertas-mas"><a class="pad" href="{esc(pagina_ofertas)}"><span class="pad-nombre">Ver todas las ofertas</span></a></p>
-  <p class="ofertas-aviso">{AVISO_AFILIADO}</p>
-</section>
-"""
-
-
 def portada(sitio, proyectos, guias=(), videos=None):
     videos = videos or {}
     descargas = [p for p in proyectos if p["seccion"] == "descargas"]
@@ -1286,7 +1354,6 @@ def portada(sitio, proyectos, guias=(), videos=None):
   </ul>
 </section>
 """
-    ofertas = bloque_ofertas(sitio)
     # «proyectos» era el nombre de esta sección: los enlaces viejos a /#proyectos siguen llegando
     cuerpo = f"""<section class="portada ancho">
   <div class="placa-titulo">
@@ -1300,13 +1367,12 @@ def portada(sitio, proyectos, guias=(), videos=None):
   {cabeza_seccion("descargas", "Descargas destacadas")}
   {bloque}
 </section>
-{ofertas}{bloque_guias}{bloque_directos(sitio, videos.get("directos"))}{bloque_detras}<section class="ancho seccion" id="canales" aria-labelledby="t-canales">
+{bloque_guias}{bloque_directos(sitio, videos.get("directos"))}{bloque_detras}<section class="ancho seccion" id="canales" aria-labelledby="t-canales">
   {cabeza_seccion("canales", "Canales")}
   <div class="canales">{enlaces_canales(sitio)}</div>
 </section>"""
-    guiones = f'\n<script src="{version_archivo("ofertas.js")}" defer></script>' if ofertas else ""
     base = sitio["url"].rstrip("/") + "/"
-    return pagina(sitio, sitio["titulo"], sitio.get("lema", ""), cuerpo, 0, "", actual="", scripts=guiones, ld=[{
+    return pagina(sitio, sitio["titulo"], sitio.get("lema", ""), cuerpo, 0, "", actual="", ld=[{
         "@type": "WebSite", "name": sitio["titulo"], "url": base, "description": sitio.get("lema", ""), "inLanguage": "es-ES",
         "publisher": {"@type": "Organization", "name": sitio["titulo"], "url": base, "logo": base + "apple-touch-icon.png",
                       "sameAs": [c["url"] for c in sitio.get("canales", [])]}}])
@@ -1661,38 +1727,13 @@ def comprobar_pc(carpeta_datos):
             raise ErrorWeb(f"{ruta} no es un JSON válido: {e}")
 
 
-ARCHIVOS_VUELOS = ("index.html", "app.js", "estilos.css")
-
-
-def copiar_vuelos(salida):
-    """vuelos/: el buscador de vuelos Iberia–Houston. Es una página aparte, sin el menú de la web.
-
-    En index.html, app.js y estilos.css llevan «?v=<huella>» para que el móvil no siga usando
-    una versión vieja guardada en caché cuando cambian."""
-    for f in ARCHIVOS_VUELOS:
-        if not os.path.isfile(os.path.join(RAIZ, "vuelos", f)):
-            raise ErrorWeb(f"Falta vuelos/{f}")
-    os.makedirs(os.path.join(salida, "vuelos"), exist_ok=True)
-    for f in ARCHIVOS_VUELOS:
-        if f != "index.html":
-            shutil.copyfile(os.path.join(RAIZ, "vuelos", f), os.path.join(salida, "vuelos", f))
-    with open(os.path.join(RAIZ, "vuelos", "index.html"), encoding="utf-8") as fh:
-        html = fh.read()
-    for f in ("app.js", "estilos.css"):
-        with open(os.path.join(RAIZ, "vuelos", f), "rb") as fh:
-            huella = hashlib.sha256(fh.read()).hexdigest()[:10]
-        html = html.replace(f'"{f}"', f'"{f}?v={huella}"')
-    with open(os.path.join(salida, "vuelos", "index.html"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(html)
-
-
 def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_enlaces=None, carpeta_pc_datos=None,
-            ruta_cache_youtube=None):
+            ruta_cache_youtube=None, esperas_youtube=()):
     carpeta_pc_datos = carpeta_pc_datos or os.path.join(RAIZ, "datos-pc")
     comprobar_pc(carpeta_pc_datos)
     guias = preparar_guias(carpeta_guias or os.path.join(RAIZ, "guias"), ahora)
     proyectos = preparar_proyectos(api, sitio, carpeta_notas, ahora)
-    videos, todos = leer_videos(api, sitio, ruta_cache_youtube)
+    videos, todos, listas = leer_videos(api, sitio, ruta_cache_youtube, esperas_youtube)
     sitio = dict(sitio, _hay_guias=bool(guias), _hay_videos=bool(videos["largos"]), _hay_shorts=bool(videos["shorts"]))
     enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias)
     if os.path.exists(salida):
@@ -1705,8 +1746,9 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         "privacidad/index.html": pagina_privacidad(sitio),
         "feed.xml": feed(sitio, proyectos, guias),
         "sitemap.xml": mapa_sitio(sitio, proyectos, guias),
-        "robots.txt": f"User-agent: *\nAllow: /\nDisallow: /vuelos/\nSitemap: {sitio['url'].rstrip('/')}/sitemap.xml\n",
+        "robots.txt": f"User-agent: *\nAllow: /\nSitemap: {sitio['url'].rstrip('/')}/sitemap.xml\n",
         ".nojekyll": "",
+        LISTAS_WEB: texto_listas(listas),
     }
     for p in proyectos:
         archivos[f"proyectos/{p['slug']}/index.html"] = pagina_proyecto(sitio, p)
@@ -1735,8 +1777,6 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         shutil.copyfile(os.path.join(RAIZ, "pc", f), os.path.join(salida, "pc", f))
     for f in DATOS_PC:
         shutil.copyfile(os.path.join(carpeta_pc_datos, f), os.path.join(salida, "pc", "datos", f))
-    # buscador de vuelos: página aparte, sin enlace desde la web (vuelos/ se copia tal cual)
-    copiar_vuelos(salida)
     # huella: cambia solo si cambia algo de la web
     h = hashlib.sha256()
     for carpeta, _, ficheros in sorted(os.walk(salida)):
@@ -1761,6 +1801,8 @@ def main(argv=None):
     ap.add_argument("--enlaces", default=os.path.join(RAIZ, "datos", "videos-proyectos.json"),
                     help="dónde se guarda qué vídeo es de qué proyecto")
     ap.add_argument("--cache-youtube", help="copia de las últimas listas de vídeos buenas, para cuando YouTube no responde")
+    ap.add_argument("--esperas-youtube", help="segundos antes de repetir los feeds que fallan, separados por comas "
+                    f"(por defecto, {','.join(map(str, ESPERAS_YT))}; con --datos, ninguno)")
     ap.add_argument("--datos", help="carpeta con respuestas guardadas (pruebas)")
     ap.add_argument("--ahora", help="fecha AAAA-MM-DD para las pruebas")
     ap.add_argument("--pc-datos", default=os.path.join(RAIZ, "datos-pc"),
@@ -1769,10 +1811,14 @@ def main(argv=None):
     with open(a.sitio, encoding="utf-8") as f:
         sitio = json.load(f)
     api = ApiFalsa(a.datos) if a.datos else ApiGitHub(os.environ.get("GITHUB_TOKEN"))
+    if a.esperas_youtube is None:
+        esperas = () if a.datos else ESPERAS_YT
+    else:
+        esperas = tuple(int(x) for x in a.esperas_youtube.split(",") if x.strip())
     ahora = dt.datetime.now(ZONA) if not a.ahora else dt.datetime.fromisoformat(a.ahora).replace(tzinfo=ZONA)
     try:
         proyectos, guias, huella = generar(api, sitio, a.salida, a.notas, ahora, a.guias, a.enlaces, a.pc_datos,
-                                            a.cache_youtube)
+                                            a.cache_youtube, esperas)
     except ErrorWeb as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

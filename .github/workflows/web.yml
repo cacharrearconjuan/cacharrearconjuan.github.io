@@ -5,7 +5,13 @@ on:
     branches: [main]
   schedule:
     - cron: "23 * * * *"   # cada hora: así aparecen solos los repos y versiones nuevos
-  workflow_dispatch:
+  workflow_dispatch:                 # a mano, o desde fuera (cron-job.org) sin tocar la opción
+    inputs:
+      forzar_sin_videos:
+        description: "Publicar aunque YouTube no conteste y la web pierda los vídeos que tiene"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +26,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       publicar: ${{ steps.comparar.outputs.publicar }}
+      huella: ${{ steps.comparar.outputs.huella }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +91,8 @@ jobs:
         id: videos-antes
         run: echo "huella=$(sha256sum datos/videos-proyectos.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      # Las últimas listas de vídeos buenas: si YouTube no responde, la web sale con ellas y no sin vídeos.
+      # Las últimas listas de vídeos buenas: si YouTube no responde ni al repetir, la web sale con ellas.
+      # Si esta copia tampoco está, el generador usa la que lleva la web publicada (videos/listas.json).
       - name: Recuperar las listas de YouTube
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -99,6 +107,7 @@ jobs:
       - name: Generar la web
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PYTHONUNBUFFERED: "1"
         run: python3 web/generar.py --salida _site --pc-datos _datos-pc --cache-youtube _youtube/listas.json
 
       - name: ¿Hay vídeos enlazados nuevos?
@@ -129,21 +138,16 @@ jobs:
           path: _youtube/listas.json
           key: youtube-rss-${{ github.run_id }}
 
-      - name: ¿Ha cambiado algo?
+      # Sin cambios no se publica. Y si la nueva sale sin vídeos y la publicada tiene, tampoco:
+      # solo al subir algo al repositorio o con forzar_sin_videos.
+      - name: ¿Se publica?
         id: comparar
         env:
           EVENTO: ${{ github.event_name }}
+          FORZAR: ${{ inputs.forzar_sin_videos }}
         run: |
-          nueva=$(cat _site/huella.txt)
-          url=$(python3 -c "import json;print(json.load(open('sitio.json'))['url'].rstrip('/'))")
-          publicada=$(curl -fsSL --max-time 20 "$url/huella.txt?t=$(date +%s)" 2>/dev/null || true)
-          if [ "$EVENTO" = "schedule" ] && [ "$nueva" = "$publicada" ]; then
-            echo "Sin cambios: no se publica."
-            echo "publicar=no" >> "$GITHUB_OUTPUT"
-          else
-            echo "Se publica (huella $nueva)."
-            echo "publicar=si" >> "$GITHUB_OUTPUT"
-          fi
+          url=$(python3 -c "import json;print(json.load(open('sitio.json'))['url'])")
+          python3 web/decidir.py --nueva _site --url "$url" --evento "$EVENTO" --forzar "$FORZAR"
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.comparar.outputs.publicar == 'si'
@@ -164,3 +168,21 @@ jobs:
     steps:
       - id: despliegue
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # La web ya publicada: que contesten las páginas que no pueden faltar y los enlaces propios de la portada.
+  comprobar:
+    needs: [construir, publicar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Repasar la web publicada
+        env:
+          HUELLA: ${{ needs.construir.outputs.huella }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          url=$(python3 -c "import json;print(json.load(open('sitio.json'))['url'])")
+          python3 web/repasar.py --url "$url" --huella "$HUELLA"
