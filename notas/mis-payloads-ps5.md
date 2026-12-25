@@ -1,4 +1,6 @@
 ---
+seccion: descargas
+orden: 2
 titulo: Mis payloads para PS5
 resumen: Un repositorio para PS5 Payload Manager con los payloads más útiles, al día y con su comprobación SHA-256.
 catalogo: https://cacharrearconjuan.github.io/mis-payloads-ps5/payloads.json
