@@ -35,6 +35,9 @@ jobs:
       - name: Pruebas
         run: python3 tests/probar.py
 
+      - name: Pruebas de vuelos/
+        run: node tests/probar_vuelos.js
+
       # «¿Qué le va a mi PC?»: las piezas salen de BuildCores OpenDB, que se actualiza a diario.
       # Se bajan una vez al día; el resto de pasadas usan las guardadas en la caché de Actions.
       # Si BuildCores falla, se quedan las últimas buenas (y, si no hay ninguna, las de datos-pc/).

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self' https://api.github.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="theme-color" content="#23272b">
+  <title>Buscador de vuelos</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icono.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="estilos.css?v=__VERSION__">
+</head>
+<body>
+<header class="cabecera">
+  <div class="ancho cabecera-fila">
+    <h1>Buscador de vuelos</h1>
+    <a class="ir-ajustes" href="#ajustes" data-vista="ajustes">Ajustes</a>
+  </div>
+  <nav class="ancho" aria-label="Secciones">
+    <ul class="pestanas">
+      <li><a href="#buscar" data-vista="buscar">Buscar</a></li>
+      <li><a href="#resultado" data-vista="resultado">Resultado</a></li>
+      <li><a href="#guardadas" data-vista="guardadas">Guardadas</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main class="ancho">
+  <noscript><p class="aviso">Esta página necesita JavaScript.</p></noscript>
+
+  <!-- Estado de la búsqueda: se ve en todas las secciones -->
+  <section id="progreso" class="progreso" hidden>
+    <p class="progreso-texto"><span id="fase" role="status" aria-live="polite"></span> <span id="segundos" aria-hidden="true"></span></p>
+    <progress id="barra" max="100" value="0" aria-label="Avance de la búsqueda"></progress>
+    <p class="progreso-pie">
+      <a id="enlace-run" target="_blank" rel="noopener noreferrer" hidden>Ver en GitHub</a>
+      <button type="button" class="enlace" id="seguir-esperando" hidden>Seguir esperando</button>
+      <button type="button" class="enlace" id="dejar-de-esperar">Dejar de esperar</button>
+    </p>
+  </section>
+  <div id="mensajes" aria-live="polite"></div>
+
+  <section id="v-ajustes" class="vista" hidden>
+    <h2 tabindex="-1">Ajustes</h2>
+    <form id="form-ajustes" novalidate>
+      <p>La búsqueda se hace en tu repositorio privado de GitHub. Escribe cuál es y una llave (token) que solo sirva para él.</p>
+      <div class="campo">
+        <label for="repo">Repositorio</label>
+        <input id="repo" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="usuario/repositorio" aria-describedby="f-repo">
+        <p class="fallo" id="f-repo" hidden></p>
+      </div>
+      <div class="campo">
+        <label for="token">Llave de GitHub</label>
+        <input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="github_pat_…" aria-describedby="token-nota f-token">
+        <p class="nota" id="token-nota"></p>
+        <p class="fallo" id="f-token" hidden></p>
+      </div>
+      <fieldset class="campo">
+        <legend>Dónde se guarda la llave</legend>
+        <label class="marca"><input type="radio" name="modo" value="dispositivo" checked> <span>Recordar en este dispositivo</span></label>
+        <label class="marca"><input type="radio" name="modo" value="sesion"> <span>Solo esta sesión <small>Al cerrar la app hay que volver a pegarla.</small></span></label>
+        <p class="nota">Este dominio lo comparten todas las páginas de la web: un fallo en cualquiera de ellas podría leer lo guardado aquí. «Solo esta sesión» es lo más seguro.</p>
+      </fieldset>
+      <button type="submit" class="principal" id="guardar-ajustes">Guardar y comprobar</button>
+    </form>
+
+    <details class="plegado">
+      <summary>Cómo crear la llave</summary>
+      <ol>
+        <li>Abre <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">la página de llaves de GitHub</a> con tu cuenta iniciada.</li>
+        <li>Ponle un nombre y una caducidad.</li>
+        <li>En <b>Repository access</b>, elige <b>Only select repositories</b> y marca solo el repositorio de la búsqueda.</li>
+        <li>En <b>Permissions</b>, añade <b>Actions: Read and write</b> y <b>Contents: Read-only</b>.</li>
+        <li>Pulsa <b>Generate token</b>, copia el código y pégalo arriba.</li>
+      </ol>
+    </details>
+
+    <section id="con-llave" hidden>
+      <h3>En este dispositivo</h3>
+      <div class="confirmable">
+        <button type="button" class="secundario" id="borrar-llave">Cambiar llave</button>
+        <div class="confirmar" id="confirmar-llave" role="group" aria-label="Confirmar el borrado de la llave" hidden>
+          <p>Se borrará la llave de este dispositivo. GitHub no la vuelve a enseñar: si no la tienes copiada, tendrás que crear otra.</p>
+          <button type="button" class="peligro" id="si-llave">Borrar la llave</button>
+          <button type="button" class="secundario" id="no-llave">Dejarla como está</button>
+        </div>
+      </div>
+      <div class="confirmable">
+        <button type="button" class="secundario" id="borrar-todo">Borrar todo lo guardado</button>
+        <div class="confirmar" id="confirmar-todo" role="group" aria-label="Confirmar el borrado de todo" hidden>
+          <p>Se borrarán de este dispositivo la llave, el formulario, los ajustes del coche y el último resultado. Las búsquedas de GitHub no se tocan.</p>
+          <button type="button" class="peligro" id="si-todo">Borrar todo</button>
+          <button type="button" class="secundario" id="no-todo">No borrar nada</button>
+        </div>
+      </div>
+    </section>
+    <p class="nota">Para tenerla como una app: menú del navegador y «Añadir a pantalla de inicio».</p>
+  </section>
+
+  <section id="v-buscar" class="vista" hidden>
+    <h2 tabindex="-1">Buscar</h2>
+    <form id="formulario" novalidate>
+      <fieldset class="campo">
+        <legend>Viaje</legend>
+        <div class="segmentos">
+          <label><input type="radio" name="tramos" value="ambos" checked><span>Ida y vuelta</span></label>
+          <label><input type="radio" name="tramos" value="ida"><span>Solo ida</span></label>
+          <label><input type="radio" name="tramos" value="vuelta"><span>Solo vuelta</span></label>
+        </div>
+      </fieldset>
+      <div class="dos">
+        <div class="campo" id="caja-ida">
+          <label for="fecha_ida">Ida desde Madrid</label>
+          <input type="date" id="fecha_ida" aria-describedby="f-fecha_ida">
+          <p class="fallo" id="f-fecha_ida" hidden></p>
+        </div>
+        <div class="campo" id="caja-vuelta">
+          <label for="fecha_vuelta">Vuelta a Madrid</label>
+          <input type="date" id="fecha_vuelta" aria-describedby="f-fecha_vuelta">
+          <p class="fallo" id="f-fecha_vuelta" hidden></p>
+        </div>
+      </div>
+      <fieldset class="campo">
+        <legend>Destino</legend>
+        <div class="segmentos">
+          <label><input type="radio" name="destino" value="houston" checked><span>Houston</span></label>
+          <label><input type="radio" name="destino" value="otro"><span>Otro</span></label>
+        </div>
+        <div id="otro-caja" class="debajo" hidden>
+          <label for="otro_destino">Código del aeropuerto</label>
+          <input id="otro_destino" type="text" list="aeropuertos" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="LAS" aria-describedby="n-otro f-otro_destino">
+          <p class="nota" id="n-otro">Puedes poner hasta cuatro, separados por comas.</p>
+          <p class="fallo" id="f-otro_destino" hidden></p>
+          <datalist id="aeropuertos">
+            <option value="LAS">Las Vegas</option><option value="DEN">Denver</option><option value="MCO">Orlando</option>
+            <option value="ATL">Atlanta</option><option value="AUS">Austin</option><option value="SAT">San Antonio</option>
+            <option value="MSY">Nueva Orleans</option><option value="PHX">Phoenix</option><option value="SEA">Seattle</option>
+            <option value="LAX">Los Ángeles</option><option value="SAN">San Diego</option><option value="SLC">Salt Lake City</option>
+            <option value="MSP">Mineápolis</option><option value="DTW">Detroit</option><option value="CLT">Charlotte</option>
+            <option value="TPA">Tampa</option><option value="FLL">Fort Lauderdale</option><option value="LGA">Nueva York LaGuardia</option>
+            <option value="HNL">Honolulu</option><option value="ANC">Anchorage</option><option value="BNA">Nashville</option>
+            <option value="DFW">Dallas</option><option value="ORD">Chicago</option><option value="MIA">Miami</option>
+          </datalist>
+        </div>
+      </fieldset>
+      <div class="dos">
+        <div class="campo">
+          <label for="adultos">Adultos</label>
+          <input type="number" id="adultos" min="1" max="9" step="1" value="1" inputmode="numeric" aria-describedby="f-adultos">
+          <p class="fallo" id="f-adultos" hidden></p>
+        </div>
+        <div class="campo">
+          <label for="horas_max">Escala máxima (horas)</label>
+          <input type="number" id="horas_max" min="1" max="96" step="any" value="12" inputmode="decimal" aria-describedby="f-horas_max">
+          <p class="fallo" id="f-horas_max" hidden></p>
+        </div>
+      </div>
+      <label class="marca"><input type="checkbox" id="maleta"> <span>Llevo maleta facturada <small>El precio incluye la del vuelo interno.</small></span></label>
+
+      <details class="plegado" id="mas-opciones">
+        <summary>Más opciones</summary>
+        <div class="dos">
+          <div class="campo">
+            <label for="horas_min">Escala mínima (horas)</label>
+            <input type="number" id="horas_min" min="0" max="96" step="any" value="3" inputmode="decimal" aria-describedby="f-horas_min">
+            <p class="fallo" id="f-horas_min" hidden></p>
+          </div>
+          <div class="campo">
+            <label for="horas_cambio">Cambiar de aeropuerto desde (horas)</label>
+            <input type="number" id="horas_cambio" min="0" max="96" step="any" value="12" inputmode="decimal" aria-describedby="f-horas_cambio">
+            <p class="fallo" id="f-horas_cambio" hidden></p>
+          </div>
+        </div>
+        <label class="marca"><input type="checkbox" id="cambiar_aeropuerto" checked> <span>Permitir otro aeropuerto de la misma ciudad <small>Si haces noche o la escala es larga. Siempre con 5 horas para cruzarla.</small></span></label>
+        <fieldset class="campo" id="houston-caja"><legend>Aeropuerto de Houston</legend><div id="houston" class="chapas"></div><p class="fallo" id="f-destinos" hidden></p></fieldset>
+        <fieldset class="campo"><legend>Ciudades donde llega Iberia</legend><div id="pasarelas" class="chapas"></div><p class="fallo" id="f-pasarelas" hidden></p></fieldset>
+        <fieldset class="campo"><legend>Aerolíneas del vuelo interno</legend><div id="aerolineas" class="chapas"></div></fieldset>
+        <fieldset class="campo"><legend>Países desde los que se mira el precio</legend><div id="mercados" class="chapas"></div><p class="fallo" id="f-mercados" hidden></p></fieldset>
+        <label class="marca"><input type="checkbox" id="codigo_compartido"> <span>Incluir código compartido <small>Los de American o British Airways vendidos por Iberia.</small></span></label>
+        <label class="marca"><input type="checkbox" id="sumar_iberia"> <span>Sumar el precio de Iberia <small>Déjalo sin marcar si ya tienes esos billetes.</small></span></label>
+      </details>
+
+      <button type="submit" class="principal" id="boton">Buscar</button>
+    </form>
+
+    <details class="plegado">
+      <summary>Consejos para pagar menos</summary>
+      <ul>
+        <li>Compra en la web de la aerolínea en dólares y paga con una tarjeta sin comisión de cambio.</li>
+        <li>Frontier y Allegiant solo admiten 18 kg por maleta; Iberia, 23 kg.</li>
+        <li>Southwest no siempre sale completa en los buscadores: mira su web.</li>
+        <li>En EE. UU. puedes cancelar gratis en las 24 horas siguientes a la compra, si faltan 7 días o más para el vuelo.</li>
+        <li>Son billetes separados: si Iberia llega tarde, la otra aerolínea no te recoloca. En la escala pasas inmigración, recoges la maleta y la vuelves a facturar.</li>
+        <li>Confirma siempre horario y precio antes de pagar.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="v-resultado" class="vista" hidden>
+    <h2 tabindex="-1" class="oculto">Resultado</h2>
+    <div id="caja-resultado"></div>
+  </section>
+
+  <section id="v-guardadas" class="vista" hidden>
+    <h2 tabindex="-1">Guardadas</h2>
+    <div id="caja-guardadas"></div>
+  </section>
+</main>
+
+<script src="logica.js?v=__VERSION__"></script>
+<script src="app.js?v=__VERSION__"></script>
+</body>
+</html>

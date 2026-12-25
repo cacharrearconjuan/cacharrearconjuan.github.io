@@ -1799,6 +1799,33 @@ def comprobar_pc(carpeta_datos):
             raise ErrorWeb(f"{ruta} no es un JSON válido: {e}")
 
 
+ARCHIVOS_VUELOS = ("index.html", "logica.js", "app.js", "estilos.css", "sw.js", "manifest.webmanifest", "icono.svg",
+                   "icono-192.png", "icono-512.png", "apple-touch-icon.png")
+
+
+def copiar_vuelos(salida):
+    """vuelos/: herramienta personal, aparte de la web. No se enlaza desde ninguna página ni sale en el mapa del sitio.
+
+    La versión (huella de sus archivos) va en las direcciones y en el service worker: al cambiar algo, se renueva."""
+    origen = os.path.join(RAIZ, "vuelos")
+    contenido = {}
+    for f in ARCHIVOS_VUELOS:
+        try:
+            with open(os.path.join(origen, f), "rb") as fh:
+                contenido[f] = fh.read()
+        except FileNotFoundError:
+            raise ErrorWeb(f"Falta vuelos/{f}") from None
+    version = hashlib.sha256(b"\0".join(contenido[f] for f in ARCHIVOS_VUELOS)).hexdigest()[:10].encode()
+    os.makedirs(os.path.join(salida, "vuelos"), exist_ok=True)
+    for f, datos in contenido.items():
+        if f in ("index.html", "sw.js"):
+            if b"__VERSION__" not in datos:
+                raise ErrorWeb(f"vuelos/{f}: falta __VERSION__")
+            datos = datos.replace(b"__VERSION__", version)
+        with open(os.path.join(salida, "vuelos", f), "wb") as fh:
+            fh.write(datos)
+
+
 def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_enlaces=None, carpeta_pc_datos=None,
             ruta_cache_youtube=None, esperas_youtube=(), ruta_respaldo_youtube=None):
     carpeta_pc_datos = carpeta_pc_datos or os.path.join(RAIZ, "datos-pc")
@@ -1818,7 +1845,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         "privacidad/index.html": pagina_privacidad(sitio),
         "feed.xml": feed(sitio, proyectos, guias),
         "sitemap.xml": mapa_sitio(sitio, proyectos, guias),
-        "robots.txt": f"User-agent: *\nAllow: /\nSitemap: {sitio['url'].rstrip('/')}/sitemap.xml\n",
+        "robots.txt": f"User-agent: *\nAllow: /\nDisallow: /vuelos/\nSitemap: {sitio['url'].rstrip('/')}/sitemap.xml\n",
         ".nojekyll": "",
         LISTAS_WEB: texto_listas(listas),
     }
@@ -1849,6 +1876,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
         shutil.copyfile(os.path.join(RAIZ, "pc", f), os.path.join(salida, "pc", f))
     for f in DATOS_PC:
         shutil.copyfile(os.path.join(carpeta_pc_datos, f), os.path.join(salida, "pc", "datos", f))
+    copiar_vuelos(salida)
     # huella: cambia solo si cambia algo de la web
     h = hashlib.sha256()
     for carpeta, _, ficheros in sorted(os.walk(salida)):

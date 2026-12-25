@@ -106,7 +106,10 @@ def revisar_html(texto):
 
 
 def paginas_html(base):
-    for carpeta, _, ficheros in os.walk(base):
+    """Las páginas de la web. La herramienta de vuelos/ va aparte, con sus propias pruebas (prueba_vuelos)."""
+    for carpeta, subcarpetas, ficheros in os.walk(base):
+        if carpeta == base and "vuelos" in subcarpetas:
+            subcarpetas.remove("vuelos")
         for f in ficheros:
             if f.endswith(".html"):
                 yield os.path.relpath(os.path.join(carpeta, f), base)
@@ -322,13 +325,13 @@ def prueba_web():
         comprobar("2 apartados" in portada, "portada: número de apartados")
 
         # lo que se quitó de la web no vuelve: ni carpetas, ni enlaces, ni rastro en ningún archivo de texto
-        for fuera in ("vuelos", "Ofertas", "ofertas", "ofertas.js"):
+        for fuera in ("Ofertas", "ofertas", "ofertas.js"):
             comprobar(not os.path.exists(os.path.join(salida, fuera)), f"quitado: no sale {fuera}")
-        comprobar(leer(salida, "robots.txt") == "User-agent: *\nAllow: /\nSitemap: https://cacharrearconjuan.github.io/sitemap.xml\n", "robots.txt")
+        comprobar(leer(salida, "robots.txt") == "User-agent: *\nAllow: /\nDisallow: /vuelos/\nSitemap: https://cacharrearconjuan.github.io/sitemap.xml\n", "robots.txt")
         for carpeta, _, ficheros in os.walk(salida):
             for f in ficheros:
                 ruta = os.path.relpath(os.path.join(carpeta, f), salida)
-                if not f.endswith((".html", ".xml", ".txt", ".css", ".js", ".webmanifest")) or ruta.startswith("pc" + os.sep) or f.startswith("OFL"):
+                if not f.endswith((".html", ".xml", ".txt", ".css", ".js", ".webmanifest")) or ruta.startswith(("pc" + os.sep, "vuelos" + os.sep)) or f.startswith("OFL") or ruta == "robots.txt":
                     continue
                 texto = leer(salida, ruta).lower()
                 comprobar(not re.search(r"vuelos|ofertas|afiliad|sponsored|chollometro", texto), f"quitado: {ruta} no lo nombra")
@@ -775,6 +778,87 @@ def prueba_seguridad_paginas():
     comprobar("script-src 'self' https://gc.zgo.at;" in con and "connect-src 'self' https://mi-contador.goatcounter.com;" in con, "política: deja pasar el contador si se activa")
 
 
+def prueba_vuelos():
+    print("Herramienta aparte: vuelos/")
+    origen = os.path.join(RAIZ, "vuelos")
+    with tempfile.TemporaryDirectory() as tmp:
+        salida = os.path.join(tmp, "sitio")
+        comprobar(generar(salida)[0] == 0, "vuelos: se genera con la web")
+        comprobar(sorted(os.listdir(os.path.join(salida, "vuelos"))) == sorted(os.listdir(origen)) == sorted(g.ARCHIVOS_VUELOS), "vuelos: están todos sus archivos y ninguno más")
+        html, sw = leer(salida, "vuelos/index.html"), leer(salida, "vuelos/sw.js")
+
+        # fuera de los buscadores y sin un solo enlace desde la web
+        comprobar('<meta name="robots" content="noindex, nofollow">' in html, "vuelos: noindex, nofollow")
+        comprobar("\nDisallow: /vuelos/\n" in leer(salida, "robots.txt"), "vuelos: Disallow en robots.txt")
+        paginas = list(paginas_html(salida))
+        comprobar(len(paginas) > 5 and not [p for p in paginas if "vuelos" in leer(salida, p).lower()], "vuelos: ninguna página pública la nombra ni la enlaza")
+        comprobar("vuelos" not in leer(salida, "sitemap.xml").lower() and "vuelos" not in leer(salida, "feed.xml").lower(), "vuelos: fuera de sitemap.xml y feed.xml")
+        comprobar(not any("vuelos" in r for r in repasar.RUTAS), "vuelos: el repaso público no la nombra")
+
+        # política estricta, y la página la cumple
+        csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html)[1]
+        reglas = {x.split()[0]: x.split()[1:] for x in csp.split(";") if x.strip()}
+        comprobar(not re.search(r"unsafe|data:|\*|http:|frame-ancestors|report", csp), f"vuelos: política sin excepciones ({csp})")
+        comprobar(reglas["default-src"] == ["'none'"] and reglas["script-src"] == reglas["style-src"] == reglas["worker-src"] == ["'self'"]
+                  and reglas["connect-src"] == ["'self'", "https://api.github.com"], "vuelos: solo lo suyo y la API de GitHub")
+        comprobar(not re.search(r"<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\ssrc=)|javascript:", html, re.I), "vuelos: sin estilos ni código en la página")
+        comprobar(all(re.match(r"(logica|app)\.js\?v=[0-9a-f]{10}$", x) for x in re.findall(r'<script src="([^"]+)"', html)), "vuelos: sin código de terceros")
+        r = revisar_html(html)
+        comprobar(not r.errores and not r.pila and len(r.ids) == len(set(r.ids)), f"vuelos: etiquetas equilibradas e ids únicos ({r.errores[:3]} {r.pila[:3]})")
+        ids = set(r.ids)
+        nombrados = set(re.findall(r"""\$\('([\w-]+)'\)""", leer(origen, "app.js")))
+        propios = set(re.findall(r"""id: '([\w-]+)'""", leer(origen, "app.js")))
+        comprobar(nombrados <= ids | propios, f"vuelos: la página tiene todo lo que usa el código ({nombrados - ids - propios})")
+        for u in re.findall(r'(?:href|src)="([^"#][^"]*)"', html):
+            if not u.startswith("https://"):
+                comprobar(os.path.exists(os.path.join(salida, "vuelos", u.split("?")[0])), f"vuelos: existe {u}")
+
+        # instalable, y se renueva al cambiar
+        m = json.loads(leer(salida, "vuelos/manifest.webmanifest"))
+        comprobar(m["start_url"] == m["scope"] == m["id"] == "/vuelos/" and m["display"] == "standalone", "vuelos: manifiesto con su propio alcance")
+        for i in m["icons"]:
+            with open(os.path.join(salida, "vuelos", i["src"]), "rb") as f:
+                datos = f.read()
+            if i["type"] == "image/png":
+                lado = int(i["sizes"].split("x")[0])
+                comprobar(datos[:8] == b"\x89PNG\r\n\x1a\n" and datos[16:24] == lado.to_bytes(4, "big") * 2, f"vuelos: {i['src']} mide {i['sizes']}")
+        comprobar('rel="manifest" href="manifest.webmanifest"' in html and "register('sw.js')" in leer(salida, "vuelos/app.js"), "vuelos: enlaza el manifiesto y registra sw.js")
+        versiones = set(re.findall(r"\?v=([0-9a-f]+)", html)) | set(re.findall(r"const VERSION = '([0-9a-f]{10})';", sw))
+        comprobar(len(versiones) == 1 and "__VERSION__" not in html + sw, f"vuelos: la misma versión en la página y en sw.js ({versiones})")
+        for ruta in re.findall(r"'(\.\./[^']+)'", sw):
+            comprobar(os.path.exists(os.path.normpath(os.path.join(salida, "vuelos", ruta))), f"vuelos: sw.js guarda {ruta}, que existe")
+        copia = os.path.join(tmp, "raiz")
+        shutil.copytree(origen, os.path.join(copia, "vuelos"))
+        with open(os.path.join(copia, "vuelos", "estilos.css"), "a", encoding="utf-8") as f:
+            f.write("/* otro */\n")
+        with mock.patch.object(g, "RAIZ", copia):
+            g.copiar_vuelos(os.path.join(tmp, "otra"))
+            comprobar(f"const VERSION = '{versiones.pop()}'" not in leer(tmp, "otra/vuelos/sw.js"), "vuelos: si cambia un archivo, cambia la versión")
+            os.remove(os.path.join(copia, "vuelos", "logica.js"))
+            try:
+                g.copiar_vuelos(os.path.join(tmp, "otra"))
+                falta = False
+            except g.ErrorWeb:
+                falta = True
+            comprobar(falta, "vuelos: si falta un archivo, no se publica")
+
+    # ni datos personales ni el repositorio privado (se llama como la carpeta, con mayúscula: aquí no se escribe)
+    privado = re.compile(r"\b" + "vuelos".capitalize() + r"\b")
+    fijas = {"coordenadas": r"-?\b\d{1,3}\.\d{4,}\b", "código postal": r"\b[A-Z]{2},? \d{5}\b|\bC\.? ?P\.? \d{5}\b",
+             "calle": r"\b(?:\d+ )?[A-Z][a-z]+ (?:St|Ave|Blvd|Rd|Dr|Ln|Pkwy|Street|Avenue|Road|Drive|Lane)\b|\b(?:[Cc]alle|[Aa]venida|[Pp]laza) [A-Z]",
+             "llave": r"gh[pousr]_\w{10,}|github_pat_\w{10,}"}
+    for f in g.ARCHIVOS_VUELOS:
+        if f.endswith(".png"):
+            continue
+        texto = leer(origen, f)
+        comprobar(not privado.search(texto) and not re.search(r"github\.com/(?:repos/)?" + U, texto, re.I), f"vuelos/{f}: no nombra ningún repositorio")
+        for que, patron in fijas.items():
+            if f != "icono.svg":
+                comprobar(not re.search(patron, texto), f"vuelos/{f}: sin {que} ({(re.search(patron, texto) or [''])[0]})")
+    for f in ("web/generar.py", "tests/probar.py", "tests/probar_vuelos.js", ".github/workflows/web.yml", "README.md"):
+        comprobar(not privado.search(leer(RAIZ, f)), f"{f}: no nombra el repositorio privado")
+
+
 def prueba_workflow():
     print("Workflow")
     carpeta = os.path.join(RAIZ, ".github", "workflows")
@@ -788,7 +872,9 @@ def prueba_workflow():
               "workflow: el freno decide si se publica")
     comprobar("needs: [construir, publicar]" in y and y.index("actions/deploy-pages@") < y.index("web/repasar.py"), "workflow: repaso después de publicar")
     comprobar(not re.search(r"run:[^\n]*\$\{\{ *(inputs|github\.event)", y), "workflow: nada de fuera metido en una orden")
-    comprobar("ofertas" not in y.lower() and "vuelos" not in y.lower(), "workflow: sin lo que se quitó")
+    comprobar("ofertas" not in y.lower(), "workflow: sin lo que se quitó")
+    comprobar(y.count("run: node tests/probar_vuelos.js\n") == 1 and y.index("tests/probar_vuelos.js") < y.index("web/generar.py --salida"),
+              "workflow: pasa las pruebas de vuelos/ antes de generar")
     comprobar("key: youtube-rss-${{ github.run_id }}" in y and "restore-keys: youtube-rss-" in y and "--cache-youtube _youtube/listas.json" in y, "workflow: copia rodante de YouTube")
     comprobar(all(re.match(r"^[0-9a-f]{40}$", x) for x in re.findall(r"uses: [^@\s]+@(\S+)", y)), "workflow: acciones fijadas por commit")
     comprobar("contents: write" not in y and "actions: write" not in y, "workflow: sin permisos de escritura en el repositorio")
@@ -1554,6 +1640,7 @@ if __name__ == "__main__":
     prueba_video_de_la_nota()
     prueba_secciones()
     prueba_seguridad_paginas()
+    prueba_vuelos()
     prueba_workflow()
     prueba_scripts()
     prueba_reintentos()

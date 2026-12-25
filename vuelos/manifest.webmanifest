@@ -1,0 +1,18 @@
+{
+  "id": "/vuelos/",
+  "name": "Buscador de vuelos",
+  "short_name": "Mis vuelos",
+  "description": "Buscador de vuelos personal.",
+  "lang": "es-ES",
+  "start_url": "/vuelos/",
+  "scope": "/vuelos/",
+  "display": "standalone",
+  "background_color": "#23272b",
+  "theme_color": "#23272b",
+  "icons": [
+    { "src": "icono.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
