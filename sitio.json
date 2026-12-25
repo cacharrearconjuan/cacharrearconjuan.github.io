@@ -35,7 +35,12 @@
       "url": "https://github.com/cacharrearconjuan"
     }
   ],
-  "ocultar": [],
+  "ocultar": [
+    "directo-a-shorts",
+    "cacharrear-idiomas",
+    "radar-scene",
+    "Ofertas"
+  ],
   "dias_nuevo": 14,
   "youtube": {
     "canales": [
