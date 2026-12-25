@@ -665,6 +665,7 @@ TIPOS_YT = {"largos": "UULF", "shorts": "UUSH", "directos": "UULV"}
 CAMPOS_VIDEO = ("id", "titulo", "enlace", "publicado", "canal", "tipo")
 FEED_YT = "https://www.youtube.com/feeds/videos.xml"
 RE_VIDEO = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+RE_NUMERO_SERIE = re.compile(r"(?<!\w)#(\d{1,4})(?!\w)")
 
 
 def enlace_video(vid, tipo):
@@ -704,6 +705,33 @@ def leer_feed_youtube(cuerpo):
                          "descripcion": e.findtext("media:group/media:description", default="", namespaces=NS_YT) or ""})
     entradas.sort(key=lambda v: v["publicado"], reverse=True)
     return entradas
+
+
+def ordenar_videos(videos, tipo):
+    """Del más nuevo al más viejo. Los directos de una serie («Juego #21», «Juego #22»…) van por su número: la fecha
+    que da YouTube no siempre sigue el orden en que se emitieron. Los demás no se mueven de su sitio."""
+    videos = sorted(videos, key=lambda v: fecha_local(v["publicado"]) or fecha_local("1970-01-01"), reverse=True)
+    if tipo != "directos":
+        return videos
+    series = {}
+    for i, v in enumerate(videos):
+        m = RE_NUMERO_SERIE.search(v["titulo"])
+        if m:
+            base = " ".join(v["titulo"][:m.start()].lower().split())
+            series.setdefault((v["canal"], base), []).append((i, int(m.group(1))))
+    ordenados = list(videos)
+    for puestos in series.values():  # cada serie ocupa los mismos puestos, pero de mayor a menor número
+        for (hueco, _), (i, _) in zip(puestos, sorted(puestos, key=lambda p: -p[1])):
+            ordenados[hueco] = videos[i]
+    return ordenados
+
+
+def sin_antiguos(videos, dias, ahora):
+    """Quita los publicados hace más de «dias» días. Con 0 o sin fecha de referencia, salen todos."""
+    if not dias or not ahora:
+        return videos
+    limite = ahora - dt.timedelta(days=dias)
+    return [v for v in videos if (fecha_local(v["publicado"]) or limite) >= limite]
 
 
 def videos_de(entradas, tipo, canal, mezclado=False):
@@ -853,12 +881,14 @@ def leer_miniatura(api, v, base=""):
     return None
 
 
-def leer_videos(api, sitio, ruta_cache=None, esperas=(), ruta_respaldo=None):
+def leer_videos(api, sitio, ruta_cache=None, esperas=(), ruta_respaldo=None, ahora=None):
     """(vídeos de la portada por tipo, los largos del primer canal que los tiene, listas completas).
 
     De las descripciones de los largos sale qué vídeo es de qué proyecto. Cada lista se busca, por este orden,
-    en YouTube, en la caché del workflow, en la web publicada y en la copia que hay en el repositorio."""
+    en YouTube, en la caché del workflow, en la web publicada y en la copia que hay en el repositorio.
+    Las listas se devuelven enteras; en la portada no salen los Shorts de más de «max_dias_shorts» días."""
     canales = canales_youtube(sitio)
+    max_dias_shorts = max(0, int((sitio.get("youtube") or {}).get("max_dias_shorts") or 0))
     leidas = pedir_listas_youtube(api, canales, esperas)
     portada_yt = {t: [] for t in TIPOS_YT}
     todos, listas, cache, publicadas = [], {}, None, None
@@ -882,16 +912,18 @@ def leer_videos(api, sitio, ruta_cache=None, esperas=(), ruta_respaldo=None):
             listas[lista] = videos
             if tipo == "largos" and not todos:
                 todos = videos
-            portada_yt[tipo] += videos[:cuantos]
+            if tipo == "shorts":
+                videos = sin_antiguos(videos, max_dias_shorts, ahora)
+            portada_yt[tipo] += ordenar_videos(videos, tipo)[:cuantos]
     if listas and not any(listas.values()):
         print("Aviso: la web sale sin vídeos: YouTube no contesta y no hay ninguna copia", file=sys.stderr)
     if ruta_cache:
         os.makedirs(os.path.dirname(os.path.abspath(ruta_cache)), exist_ok=True)
         with open(ruta_cache, "w", encoding="utf-8", newline="\n") as f:
             f.write(texto_listas(listas))
-    for videos in portada_yt.values():
-        videos.sort(key=lambda v: fecha_local(v["publicado"]) or fecha_local("1970-01-01"), reverse=True)
-        for v in videos:
+    for tipo in portada_yt:
+        portada_yt[tipo] = ordenar_videos(portada_yt[tipo], tipo)
+        for v in portada_yt[tipo]:
             v["miniatura"] = leer_miniatura(api, v, sitio["url"])
     return portada_yt, todos, listas
 
@@ -900,8 +932,9 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
     """Un vídeo cuya descripción enlaza un repo (o su página en la web) es el vídeo de ese proyecto,
     y uno que enlaza una guía de la web (/guias/<nombre>/) es el vídeo de esa guía.
 
-    El feed de YouTube solo trae los últimos 15 vídeos, así que lo visto se guarda en
-    datos/videos-proyectos.json (el workflow lo sube al repositorio) y no se pierde.
+    El feed de YouTube solo trae los últimos 15 vídeos, así que lo visto se guarda en datos/videos-proyectos.json.
+    El workflow conserva ese archivo en la caché de Actions, no en el repositorio: si la caché se borra, se pierde lo
+    que ya no esté en el feed. Para que un vídeo no dependa de ella, se pone «video:» en su nota, que además manda.
     """
     enlaces = {}
     if ruta_enlaces and os.path.exists(ruta_enlaces):
@@ -930,6 +963,7 @@ def enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias=()):
         e = enlaces.get(p["repo"].lower()) or enlaces.get(p["slug"])
         if not p["video"] and e:
             p["video"] = f"https://www.youtube.com/watch?v={e['id']}"
+        if e and p["video"] == f"https://www.youtube.com/watch?v={e['id']}":  # también si lo pone la nota
             p["video_titulo"] = e["titulo"]
     for gu in guias:
         e = enlaces.get("guias/" + gu["slug"])
@@ -948,13 +982,14 @@ def cabeza_seccion(ident, titulo, enlace="", texto=""):
 
 
 def tarjeta_video(v):
+    """La tarjeta de un vídeo. En los directos no va la fecha: la de YouTube puede no ser la del día en que se emitió."""
     imagen = (f'<img src="videos/{esc(v["id"])}.jpg" alt="" width="320" height="180" loading="lazy" decoding="async">'
               if v["miniatura"] else '<span class="video-sin-imagen"></span>')
+    fecha = "" if v["tipo"] == "directos" else f'\n    <span class="video-fecha">{esc(fecha_texto(v["publicado"]))}</span>'
     return f"""<li class="video">
   <a href="{esc(v['enlace'])}" target="_blank" rel="noopener">
     <span class="video-imagen">{imagen}<span class="video-play" aria-hidden="true"></span></span>
-    <span class="video-titulo">{esc(v['titulo'])}</span>
-    <span class="video-fecha">{esc(fecha_texto(v['publicado']))}</span>
+    <span class="video-titulo">{esc(v['titulo'])}</span>{fecha}
   </a>
 </li>"""
 
@@ -1583,17 +1618,18 @@ def pagina_descargas(sitio, proyectos):
                   ld=[migas_ld(sitio, ("Descargas", "descargas/"))])
 
 
-PRIVACIDAD_FECHA = "2026-12-16"
+PRIVACIDAD_FECHA = "2026-12-25"
 
 
 def pagina_privacidad(sitio):
-    """Política de privacidad de la web y de las herramientas propias que usan cuentas de Google
-    (directo-a-shorts sube los Shorts con la API de YouTube y Google pide esta página)."""
+    """Política de privacidad de la web y de las herramientas propias que usan cuentas de Google (la API de
+    YouTube pide esta página). Tiene que decir lo que hace el código de las herramientas: si cambian los permisos
+    o lo que se envía fuera, hay que cambiarla y ponerle fecha nueva (PRIVACIDAD_FECHA)."""
     if str(sitio.get("goatcounter") or "").strip():
         visitas = ("<p>Cuenta las visitas con GoatCounter, que no usa cookies ni guarda datos que te "
                    "identifiquen: solo la página vista, el país aproximado y el tipo de navegador.</p>")
     else:
-        visitas = "<p>No cuenta visitas ni usa herramientas de analítica.</p>"
+        visitas = "<p>No cuenta visitas ni usa rastreadores ni herramientas de analítica.</p>"
     usuario = esc(sitio["usuario"])
     cuerpo = f"""<article class="ancho proyecto">
   <h1 class="proyecto-titulo">Política de privacidad</h1>
@@ -1607,36 +1643,69 @@ cookies propias.</p>
 <p>GitHub, como servicio de alojamiento, puede registrar datos técnicos de las visitas (como la
 dirección IP) según su <a href="https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">declaración de privacidad</a>.</p>
 
-<h2 id="directo-a-shorts">directo-a-shorts</h2>
-<p><a href="https://github.com/{usuario}/directo-a-shorts" rel="noopener">directo-a-shorts</a> es una herramienta propia que, al
-acabar cada directo, monta Shorts con los mejores momentos y los sube al canal de YouTube
-<a href="https://www.youtube.com/@DirectoconJuan" rel="noopener">Directo con Juan</a>. Funciona en
-GitHub Actions y solo la usa el dueño de ese canal: no es un servicio abierto a otras personas.</p>
+<h2 id="herramientas">Herramientas de YouTube</h2>
+<p>directo-a-shorts y cacharrear-idiomas son dos herramientas propias que funcionan en GitHub Actions. Solo
+trabajan con los dos canales de su dueño, <a href="https://www.youtube.com/@CacharrearconJuan" rel="noopener">@CacharrearconJuan</a>
+y <a href="https://www.youtube.com/@DirectoconJuan" rel="noopener">@DirectoconJuan</a>. No son un servicio abierto:
+nadie más puede registrarse ni conectar su cuenta.</p>
+
+<h3 id="directo-a-shorts">directo-a-shorts</h3>
+<p><a href="https://github.com/{usuario}/directo-a-shorts" rel="noopener">directo-a-shorts</a> propone Shorts con los
+mejores momentos de los directos y de los vídeos largos. Los que elige el dueño los monta, los sube y los programa en
+su canal: Directo con Juan o Cacharrear con Juan.</p>
 <p><strong>Permisos de Google que usa:</strong></p>
 <ul>
-<li><code>youtube.upload</code>: subir los Shorts al canal.</li>
-<li><code>youtube.readonly</code>: comprobar que el canal autorizado es Directo con Juan y mirar las
-subidas recientes para no publicar dos veces el mismo Short.</li>
+<li><code>youtube.upload</code>: subir y programar los Shorts.</li>
+<li><code>youtube.readonly</code>: comprobar que la autorización es del canal correcto, leer los datos de sus vídeos
+(título, fecha, duración, estado y visitas) y no publicar dos veces el mismo Short.</li>
 </ul>
-<p><strong>Qué datos de Google toca:</strong> solo los del propio canal (su identificador, su nombre
-y la lista de sus últimos vídeos subidos). No lee datos de otras cuentas, ni comentarios, ni
-suscriptores, ni el correo.</p>
-<p><strong>Dónde se guardan:</strong> el permiso de acceso (el token de refresco) se guarda como
-secreto cifrado en GitHub y solo lo usa la propia herramienta. Los vídeos se montan en una máquina
-temporal de GitHub que se borra al terminar. No se guarda ningún otro dato de la cuenta de Google.</p>
-<p><strong>Con quién se comparte:</strong> con nadie. Los datos de Google no se venden, no se usan
-para publicidad y no se envían a servicios de inteligencia artificial ni se usan para entrenarlos.
-Para elegir los momentos, a la IA solo se le envía un resumen en texto del directo (los subtítulos
-del juego que salen en pantalla y datos como el volumen), nunca datos de la cuenta.</p>
-<p>El uso de la información recibida de las API de Google cumple la
+<p><strong>Qué envía a servicios externos</strong> de transcripción e inteligencia artificial, como Groq, Google
+Gemini, OpenRouter o Z.ai, para que propongan recortes, títulos y descripciones:</p>
+<ul>
+<li>Texto: lo que se dice o se lee en el vídeo y su título. También los títulos y las visitas de algunos Shorts
+públicos, y las ideas que el dueño ha elegido o descartado.</li>
+<li>Imágenes: fotogramas sueltos del vídeo.</li>
+<li>Audio: el de los vídeos largos y el de algunos trozos de los directos.</li>
+</ul>
+
+<h3 id="cacharrear-idiomas">cacharrear-idiomas</h3>
+<p>cacharrear-idiomas traduce los vídeos de Cacharrear con Juan. Sube a YouTube los títulos y las descripciones en otros
+idiomas y los subtítulos, también los de español. No cambia el título ni la descripción originales. Los capítulos y el
+audio doblado solo los prepara: los pone el dueño a mano.</p>
+<p><strong>Permisos de Google que usa:</strong></p>
+<ul>
+<li><code>youtube.readonly</code>: encontrar los vídeos nuevos del canal y leer su título, su descripción y las
+traducciones que ya tienen.</li>
+<li><code>youtube.force-ssl</code>: guardar las traducciones y subir los subtítulos. Es un permiso amplio, que también
+deja cambiar otras cosas del canal; la herramienta solo lo usa para esto y para comprobar antes qué hay puesto.</li>
+</ul>
+<p><strong>Qué envía a servicios externos:</strong></p>
+<ul>
+<li>A servicios de transcripción e inteligencia artificial, como Groq y Google Gemini: el audio del vídeo, su título, su
+descripción, lo que se dice en él y las traducciones, para transcribir, traducir y revisar.</li>
+<li>A un servicio de voces de Microsoft: el texto traducido, para el audio doblado.</li>
+</ul>
+
+<h3 id="datos">Los datos de las dos herramientas</h3>
+<p><strong>Qué datos de Google tocan:</strong> solo los de esos dos canales. No leen datos de otras cuentas, ni
+comentarios, ni la lista de suscriptores, ni el correo.</p>
+<p><strong>Dónde se guardan:</strong> los permisos de acceso (los tokens de refresco), como secretos cifrados en GitHub.
+Los vídeos se procesan en máquinas temporales de GitHub que se borran al terminar. En GitHub queda además un registro de
+trabajo que puede ver cualquiera, con los identificadores, títulos, fechas y estado de vídeos y Shorts, y las visitas de
+algunos. Los textos y audios traducidos de un vídeo público se guardan allí 7 días. De los vídeos largos que aún no son
+públicos, lo que los identifica va cifrado.</p>
+<p><strong>Con quién se comparten:</strong> con los servicios externos de arriba y con Telegram, por donde le llegan al
+dueño los avisos, las propuestas y los archivos. No se venden ni se usan para publicidad, y las herramientas no entrenan
+modelos con ellos. Cada servicio trata lo que recibe según sus propias condiciones.</p>
+<p>El uso y la transferencia de la información recibida de las API de Google se rigen por la
 <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Política de datos de usuario de los servicios de API de Google</a>,
 incluidos los requisitos de uso limitado.</p>
-<p>La herramienta usa los servicios de la API de YouTube: al usarla se aplican las
+<p>Las dos herramientas usan los servicios de la API de YouTube: se aplican las
 <a href="https://www.youtube.com/t/terms" rel="noopener">Condiciones del servicio de YouTube</a> y la
 <a href="https://policies.google.com/privacy" rel="noopener">Política de privacidad de Google</a>.</p>
-<p><strong>Cómo retirar el permiso:</strong> en
+<p><strong>Cómo retirar los permisos:</strong> en
 <a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a>,
-elige directo-a-shorts y quita el acceso. Desde ese momento deja de poder subir vídeos.</p>
+elige la aplicación y quita el acceso. Desde ese momento deja de poder leer o cambiar nada en el canal.</p>
 
 <h2 id="contacto">Contacto</h2>
 <p>Para cualquier duda sobre esta política, escribe por
@@ -1645,7 +1714,7 @@ elige directo-a-shorts y quita el acceso. Desde ese momento deja de poder subir 
   </div>
 </article>"""
     return pagina(sitio, "Política de privacidad",
-                  "Qué datos tocan la web de Cacharrear con Juan y sus herramientas, como directo-a-shorts.",
+                  "Qué datos tocan la web de Cacharrear con Juan y sus herramientas de YouTube, y qué envían a otros servicios.",
                   cuerpo, 1, "privacidad/", ld=[migas_ld(sitio, ("Política de privacidad", "privacidad/"))])
 
 
@@ -1736,7 +1805,7 @@ def generar(api, sitio, salida, carpeta_notas, ahora, carpeta_guias=None, ruta_e
     comprobar_pc(carpeta_pc_datos)
     guias = preparar_guias(carpeta_guias or os.path.join(RAIZ, "guias"), ahora)
     proyectos = preparar_proyectos(api, sitio, carpeta_notas, ahora)
-    videos, todos, listas = leer_videos(api, sitio, ruta_cache_youtube, esperas_youtube, ruta_respaldo_youtube)
+    videos, todos, listas = leer_videos(api, sitio, ruta_cache_youtube, esperas_youtube, ruta_respaldo_youtube, ahora)
     sitio = dict(sitio, _hay_guias=bool(guias), _hay_videos=bool(videos["largos"]), _hay_shorts=bool(videos["shorts"]))
     enlazar_videos(sitio, proyectos, todos, ruta_enlaces, guias)
     if os.path.exists(salida):
