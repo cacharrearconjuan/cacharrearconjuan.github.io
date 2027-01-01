@@ -1314,6 +1314,13 @@ def enlaces_canales(sitio, clase="canal", detalle=True):
         for c in sitio.get("canales", []))
 
 
+def boton_destacado(sitio):
+    """El botón dorado de debajo del título de la portada («destacado» en sitio.json); sin él, nada."""
+    d = sitio.get("destacado") or {}
+    url = url_segura(d.get("url"))
+    return f'\n  <a class="pad destacado" href="{esc(url)}">{esc(d["texto"])}</a>' if url and d.get("texto") else ""
+
+
 def estado_proyecto(p):
     """Versión y fecha, o cuántos payloads hay, y las descargas."""
     rel = p["release"]
@@ -1405,7 +1412,7 @@ def portada(sitio, proyectos, guias=(), videos=None):
   <div class="placa-titulo">
     <h1 class="portada-titulo">{esc(sitio['titulo'])}</h1>
     <p class="portada-lema">{esc(sitio.get('lema', ''))}</p>
-  </div>
+  </div>{boton_destacado(sitio)}
   <div class="rapidos">{enlaces_canales(sitio, clase="rapido", detalle=False)}</div>
 </section>
 {bloque_videos(sitio, videos.get("largos"))}{bloque_shorts(sitio, videos.get("shorts"))}<section class="ancho seccion" id="descargas" aria-labelledby="t-descargas">

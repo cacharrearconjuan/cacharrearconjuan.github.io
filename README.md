@@ -90,6 +90,10 @@ Texto en Markdown que sale antes del README.
 
 Las líneas que empiezan por `#` dentro de la cabecera no cuentan: sirven para dejar campos preparados, como el `# video:` de las notas que ya hay.
 
+## El botón de arriba
+
+El botón dorado de debajo del título de la portada sale de `"destacado"` en `sitio.json`, con su `texto` y su `url`. Para quitarlo, se borra ese apartado.
+
 ## Vídeos, Shorts y directos
 
 La portada enseña los últimos vídeos largos de [@CacharrearconJuan](https://www.youtube.com/@CacharrearconJuan), los Shorts de los dos canales juntos (con un filtro por canal) y los últimos directos de [@DirectoconJuan](https://www.youtube.com/@DirectoconJuan).
