@@ -762,6 +762,12 @@ def prueba_web_propia():
         for ruta in ("pc/index.html", "privacidad/index.html", "404.html", "proyectos/ps5-autoupdaterpm/index.html",
                      "proyectos/mis-payloads-ps5/index.html", "proyectos/lanzador-scrcpy/index.html"):
             comprobar(leer(antes, ruta) == leer(despues, ruta), f"web propia: {ruta} no cambia")
+        portada = leer(despues, "index.html")
+        boton = f'<a class="pad destacado" href="{web}">'
+        comprobar(portada.count(boton) == 1 and portada.index('class="placa-titulo"') < portada.index(boton) < portada.index('class="rapidos"'),
+                  "destacado: bajo el título y encima de los canales")
+    for malo in ({}, {"destacado": {}}, {"destacado": {"texto": "x", "url": "javascript:alert(1)"}}, {"destacado": {"url": web}}):
+        comprobar(g.boton_destacado(malo) == "", f"destacado: sin texto o sin dirección segura no sale ({malo})")
     comprobar(g.botones_extra({"extra_descargas": [("Malo", "javascript:alert(1)")]}) == "", "web propia: nada de direcciones no seguras")
 
 
@@ -1173,7 +1179,7 @@ def prueba_repaso():
         generar(salida)
         propias, rotos = repasar.enlaces_propios(leer(salida, "index.html"), "https://cacharrearconjuan.github.io")
         rutas = [u[len("https://cacharrearconjuan.github.io/"):] for u in propias] + [r[1:] for r in repasar.RUTAS]
-        faltan = [r for r in rutas if not r.startswith("mis-payloads-ps5/")
+        faltan = [r for r in rutas if not r.startswith(("mis-payloads-ps5/", "y2jb-pkg/"))  # son de sus propios repositorios
                   and not os.path.isfile(os.path.join(salida, r.split("?")[0], "index.html" if not r or r.endswith("/") else ""). rstrip("/"))]
         comprobar(not faltan and not rotos and len(propias) > 15, f"la web generada pasa su propio repaso ({faltan} {rotos})")
 
