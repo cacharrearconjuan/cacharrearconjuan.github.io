@@ -80,7 +80,8 @@ Texto en Markdown que sale antes del README.
 | `titulo` | Cambia el título. |
 | `resumen` | Cambia el resumen de la portada. |
 | `video` | Pone un botón «Ver el vídeo» en la caja de descarga (si no, se busca solo en las descripciones de los vídeos). |
-| `descarga` | Añade un botón de descarga más. Se puede repetir. Formato: `Texto \| dirección`. |
+| `descarga` | Añade un botón de descarga más. Se puede repetir. Formato: `Texto \| dirección`. Si el proyecto no tiene versiones ni catálogo, es también el botón de su ficha en la portada (así abre `y2jb-pkg` su descargador). |
+| `readme` | Con `no`, su página enseña solo la nota, sin el README. |
 | `catalogo` | Dirección de un `payloads.json` de Payload Manager: enseña la lista de payloads. También se puede poner en `sitio.json`, en `"catalogos"`. |
 | `orden` | Fija el proyecto arriba: `1` va antes que `2`, y los dos antes que los que no tienen orden. |
 | `seccion` | En qué parte de la portada sale: `descargas` o `detras`. Un proyecto sin versiones ni catálogo solo sale si la lleva. |
