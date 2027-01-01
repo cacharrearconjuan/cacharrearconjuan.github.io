@@ -701,7 +701,7 @@ def prueba_secciones():
         datos, _ = g.leer_nota(notas, f[:-3])
         orden[f[:-3]] = (datos.get("seccion"), int(datos.get("orden", 1000)))
     de = lambda s: [n for n, (x, _) in sorted(orden.items(), key=lambda p: p[1][1]) if x == s]  # noqa: E731
-    comprobar(de("descargas") == ["PS5-AutoupdaterPM", "mis-payloads-ps5", "lanzador-scrcpy"], f"notas: descargas en su orden ({de('descargas')})")
+    comprobar(de("descargas") == ["y2jb-pkg", "PS5-AutoupdaterPM", "mis-payloads-ps5", "lanzador-scrcpy"], f"notas: descargas en su orden ({de('descargas')})")
     comprobar(de("detras") == [], f"notas: nada en Detrás del canal ({de('detras')})")
 
     # los repositorios de uso propio no salen en ningún sitio: ni en la portada, ni con página, ni en el feed
@@ -725,6 +725,44 @@ def prueba_secciones():
             for ruta in ("index.html", "descargas/index.html", "feed.xml", "sitemap.xml"):
                 texto = leer(salida, ruta).lower()
                 comprobar(f"proyectos/{n.lower()}/" not in texto and f"github.com/{U}/{n.lower()}" not in texto, f"ocultos: {n} no sale en {ruta}")
+
+
+def prueba_web_propia():
+    print("Un proyecto que es una web (y2jb-pkg)")
+    web, video = "https://cacharrearconjuan.github.io/y2jb-pkg/", "https://www.youtube.com/watch?v=L7kfTisPvUY"
+    with tempfile.TemporaryDirectory() as t:
+        antes, d, despues = os.path.join(t, "a", "web"), os.path.join(t, "d"), os.path.join(t, "b", "web")
+        notas = os.path.join(RAIZ, "notas")
+        os.makedirs(os.path.dirname(antes))
+        os.makedirs(os.path.dirname(despues))
+        generar(antes, notas=notas)
+        shutil.copytree(os.path.join(DATOS, "basico"), d)
+        with open(os.path.join(d, "api.json"), encoding="utf-8") as f:
+            api = json.load(f)
+        clave = next(k for k in api if k.startswith(f"/users/{U}/repos"))
+        api[clave].append(dict(api[clave][0], name="y2jb-pkg", html_url=f"https://github.com/{U}/y2jb-pkg", description="x",
+                               created_at="2026-10-28T10:00:00Z", pushed_at="2026-10-29T10:00:00Z"))
+        api[f"/repos/{U}/y2jb-pkg/readme"] = {"path": "README.md", "encoding": "base64",
+                                              "content": base64.b64encode(b"# y2jb-pkg\n\nnpx wrangler deploy").decode()}
+        with open(os.path.join(d, "api.json"), "w", encoding="utf-8") as f:
+            json.dump(api, f)
+        codigo, err = generar(despues, carpeta_datos=d, notas=notas)
+        comprobar(codigo == 0, f"web propia: genera ({err.strip()[:150]})")
+        ficha = leer(despues, "index.html").split('href="proyectos/y2jb-pkg/"', 1)[1].split("</li>", 1)[0]
+        comprobar(f'<a class="pad" href="{web}"><span class="pad-nombre">Abrir el descargador</span></a>' in ficha, "web propia: la ficha la abre")
+        comprobar("Ver el proyecto" not in ficha, "web propia: un solo botón en la ficha")
+        pagina = leer(despues, "proyectos/y2jb-pkg/index.html")
+        comprobar(f'class="pad" href="{web}"' in pagina and video in pagina, "web propia: su página la abre y enlaza el vídeo")
+        comprobar("wrangler" not in pagina and "PPSA01652" in pagina, "web propia: sale la nota y no el README («readme: no»)")
+        comprobar(f'href="{web}"' in leer(despues, "descargas/index.html"), "web propia: sale en descargas")
+        comprobar("/proyectos/y2jb-pkg/" in leer(despues, "sitemap.xml"), "web propia: su página va en el mapa")
+        # la dirección /y2jb-pkg/ es de su propio repositorio: aquí no puede haber nada que la tape
+        comprobar(not os.path.exists(os.path.join(despues, "y2jb-pkg")), "web propia: la web no pisa /y2jb-pkg/")
+        # lo demás queda igual
+        for ruta in ("pc/index.html", "privacidad/index.html", "404.html", "proyectos/ps5-autoupdaterpm/index.html",
+                     "proyectos/mis-payloads-ps5/index.html", "proyectos/lanzador-scrcpy/index.html"):
+            comprobar(leer(antes, ruta) == leer(despues, ruta), f"web propia: {ruta} no cambia")
+    comprobar(g.botones_extra({"extra_descargas": [("Malo", "javascript:alert(1)")]}) == "", "web propia: nada de direcciones no seguras")
 
 
 def prueba_seguridad_paginas():
@@ -1639,6 +1677,7 @@ if __name__ == "__main__":
     prueba_orden_y_antiguos()
     prueba_video_de_la_nota()
     prueba_secciones()
+    prueba_web_propia()
     prueba_seguridad_paginas()
     prueba_vuelos()
     prueba_workflow()

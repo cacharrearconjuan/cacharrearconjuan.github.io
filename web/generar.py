@@ -594,6 +594,8 @@ def preparar_proyectos(api, sitio, carpeta_notas, ahora):
         readme, carpeta_doc = leer_readme(api, usuario, nombre)
         arreglar = hacer_arreglar_url(usuario, nombre, rama, carpeta_doc)
         ids = set(IDS_RESERVADOS)
+        if not si(nota.get("readme", "si")):  # la nota ya lo explica: el README es para quien toca el código
+            readme = ""
         html_readme, titulo_readme, parrafo = render_markdown(readme or "", arreglar, usados=ids)
         html_nota = ""
         if cuerpo_nota:
@@ -1329,8 +1331,14 @@ def estado_proyecto(p):
     return estado
 
 
+def botones_extra(p):
+    """Los botones que pone su nota con «descarga:», solo con direcciones seguras."""
+    return "".join(f'<a class="pad" href="{esc(url_segura(u))}"><span class="pad-nombre">{esc(t)}</span></a>'
+                   for t, u in p["extra_descargas"] if url_segura(u))
+
+
 def botones_proyecto(p, pre):
-    """Los botones de su chip: el archivo de la última versión, o la lista de payloads y su dirección."""
+    """Los botones de su chip: el archivo de la última versión, la lista de payloads y su dirección, o los de su nota."""
     rel, ruta = p["release"], f'{pre}proyectos/{esc(p["slug"])}/'
     if rel:
         archivos = [a for a in rel["archivos"] if not es_archivo_auxiliar(a["nombre"])]
@@ -1343,7 +1351,7 @@ def botones_proyecto(p, pre):
         if url:
             botones += f'<button type="button" class="pad pad-hueco" data-copiar="{esc(url)}" hidden>Copiar dirección</button>'
         return botones
-    return f'<a class="pad" href="{ruta}"><span class="pad-nombre">Ver el proyecto</span></a>'
+    return botones_extra(p) or f'<a class="pad" href="{ruta}"><span class="pad-nombre">Ver el proyecto</span></a>'
 
 
 def chip_proyecto(p, pre):
@@ -1598,7 +1606,7 @@ def pagina_descargas(sitio, proyectos):
                 detalle += f'. {esc(fechas_catalogo(p["catalogo"]))}'
             pads = f'<a class="pad" href="{enlace}#lista"><span class="pad-nombre">Ver la lista</span></a>'
         elif extras:
-            detalle = ""
+            detalle = f'Actualizado el {esc(fecha_texto(p["actualizado"]))}'
             pads = ""
         else:
             continue
@@ -1611,7 +1619,7 @@ def pagina_descargas(sitio, proyectos):
         '<p class="vacio">Todavía no hay nada para descargar. Cuando un proyecto publique una versión, saldrá aquí.</p>'
     cuerpo = f"""<section class="ancho seccion">
   <h1 class="pagina-titulo">Descargas</h1>
-  <p class="pagina-lema">La última versión de cada proyecto. Cada archivo viene de las releases de GitHub.</p>
+  <p class="pagina-lema">La última versión de cada proyecto. Los archivos de cada versión vienen de las releases de GitHub.</p>
   {lista}
 </section>"""
     return pagina(sitio, "Descargas", "La última versión de cada proyecto.", cuerpo, 1, "descargas/", actual="descargas",
